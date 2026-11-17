@@ -141,6 +141,18 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /scan_200/rays
       Queue Size: 10
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: Navigation HUD
+      Namespaces:
+        rospug_nav_hud: true
+      Topic:
+        Depth: 10
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /scan_200/nav_hud
+      Queue Size: 10
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48
@@ -277,29 +289,40 @@ def ensure_filter_running(force: bool = False) -> Optional[subprocess.Popen]:
 
 
 def ensure_rviz_frame_available() -> Optional[subprocess.Popen]:
-    """If there is no TF publisher at all, publish a visualization-only identity frame.
+    """If there is no TF publisher at all, publish visualization fallback TFs.
 
-    This does NOT define the robot's real base_link-to-LiDAR extrinsic. It only
-    makes sim_lidar a known TF frame so RViz can display messages already expressed
-    in sim_lidar. If the robot's real TF tree is being published, this fallback
-    is skipped.
+    Publishes world -> base_link (identity) and base_link -> sim_lidar using the
+    USD/URDF extrinsic (+0.0985, 0.0, +0.0954) m so RViz can display both base_link
+    and sim_lidar frames. If the robot's real TF tree is being published, this
+    fallback is skipped.
     """
     if topic_has_any_publisher("/tf") or topic_has_any_publisher("/tf_static"):
-        print("[INFO] TF publisher detected; not adding an identity TF.")
+        print("[INFO] TF publisher detected; not adding fallback TFs.")
         return None
 
-    print("[INFO] No TF publishers detected. Starting a visualization-only identity transform:")
-    print("       world -> sim_lidar (0 translation, 0 rotation)")
-    print("[WARN] Replace this fallback with the real base_link -> sim_lidar transform for robot/world navigation.")
+    print("[INFO] No TF publishers detected. Starting visualization fallback TFs:")
+    print("       world -> base_link (0, 0, 0) and base_link -> sim_lidar (0.0985, 0.0, 0.0954)")
 
-    command = [
-        "ros2", "run", "tf2_ros", "static_transform_publisher",
-        "--x", "0", "--y", "0", "--z", "0",
-        "--roll", "0", "--pitch", "0", "--yaw", "0",
-        "--frame-id", "world",
-        "--child-frame-id", LIDAR_FRAME,
-    ]
-    return start_child_process(command, "RViz fallback TF publisher")
+    start_child_process(
+        [
+            "ros2", "run", "tf2_ros", "static_transform_publisher",
+            "--x", "0", "--y", "0", "--z", "0",
+            "--roll", "0", "--pitch", "0", "--yaw", "0",
+            "--frame-id", "world",
+            "--child-frame-id", "base_link",
+        ],
+        "RViz fallback world->base_link TF publisher",
+    )
+    return start_child_process(
+        [
+            "ros2", "run", "tf2_ros", "static_transform_publisher",
+            "--x", "0.0985", "--y", "0.0", "--z", "0.0954",
+            "--roll", "0", "--pitch", "0", "--yaw", "0",
+            "--frame-id", "base_link",
+            "--child-frame-id", LIDAR_FRAME,
+        ],
+        "RViz fallback base_link->sim_lidar TF publisher",
+    )
 
 
 class LidarRayViewer(Node):
