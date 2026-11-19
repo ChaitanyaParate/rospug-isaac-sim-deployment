@@ -1,0 +1,8 @@
+# Core Python dependencies (in addition to ROS 2 Jazzy system packages)
+numpy>=1.24
+torch>=2.0
+PyYAML>=6.0
+
+# Optional: enable ONNX Runtime inference backend (--backend onnx)
+# onnxruntime>=1.16
+

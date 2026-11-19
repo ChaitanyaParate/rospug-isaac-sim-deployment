@@ -2,9 +2,9 @@
 """Unified ROS 2 Jazzy launcher for ROSpug Isaac Sim deployment.
 
 Launches:
-  1. visualize_lidar_rays.py  (/scan_rplidar -> /scan_200 + /scan_200/rays + RViz2)
-  2. rospug_locomotion_node.py (20 Hz Stage 1 omnidirectional CPG-RL locomotion)
-  3. rospug_navigation_node.py (4 Hz Stage 2B obstacle avoidance, classical, or teleop)
+  1. rospug_sim.visualize_lidar_rays (/scan_rplidar -> /scan_200 + /scan_200/rays + RViz2)
+  2. rospug_sim.locomotion_node      (20 Hz Stage 1 omnidirectional CPG-RL locomotion)
+  3. rospug_sim.navigation_node      (4 Hz Stage 2B obstacle avoidance, classical, or teleop)
 
 Usage (after sourcing /opt/ros/jazzy/setup.bash and pressing Play in Isaac Sim):
   python3 deploy_rospug_sim.py --mode neural
@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime
 import json
+import os
 from pathlib import Path
 import shutil
 import signal
@@ -54,7 +55,7 @@ def check_isaac_sim_topics() -> None:
     if missing:
         print(
             f"[WARN] Isaac Sim publishers not yet active on: {', '.join(missing)}.\n"
-            "       Make sure warehouse_ros_pug.usd is open and PLAY is pressed in Isaac Sim."
+            "       Make sure scenes/warehouse_ros_pug.usd is open and PLAY is pressed in Isaac Sim."
         )
     else:
         print("[INFO] Isaac Sim ROS 2 publishers detected (/imu, /joint_states, /scan_rplidar).")
@@ -87,7 +88,7 @@ def parse_args() -> argparse.Namespace:
         help="Model inference backend (default: auto)",
     )
     parser.add_argument("--no-rviz", action="store_true", help="Run LiDAR filter & ray markers without RViz2 GUI")
-    parser.add_argument("--no-vis", action="store_true", help="Skip launching visualize_lidar_rays.py entirely")
+    parser.add_argument("--no-vis", action="store_true", help="Skip launching rospug_sim.visualize_lidar_rays entirely")
     parser.add_argument("--lidar-yaw-offset-deg", type=float, default=0.0, help="LiDAR static yaw offset in degrees")
     parser.add_argument("--front-stop-dist", type=float, default=0.46, help="Front hard-stop reflex distance in meters")
     parser.add_argument("--max-avoid-turn-deg", type=float, default=95.0, help="Max avoidance turn without dead-end trap")
@@ -152,6 +153,11 @@ def main() -> int:
     check_isaac_sim_topics()
 
     py = sys.executable
+    child_env = os.environ.copy()
+    existing_py_path = child_env.get("PYTHONPATH", "")
+    child_env["PYTHONPATH"] = (
+        f"{SCRIPT_DIR}{os.pathsep}{existing_py_path}" if existing_py_path else str(SCRIPT_DIR)
+    )
     children: list[tuple[str, subprocess.Popen]] = []
 
     def shutdown_children() -> None:
@@ -180,11 +186,12 @@ def main() -> int:
     try:
         # 1. LiDAR filter + ray markers + RViz2
         if not args.no_vis:
-            vis_cmd = [py, str(SCRIPT_DIR / "visualize_lidar_rays.py")]
+            vis_cmd = [py, "-m", "rospug_sim.visualize_lidar_rays"]
             if args.no_rviz:
                 vis_cmd.append("--no-rviz")
             vis_proc = subprocess.Popen(
                 vis_cmd,
+                env=child_env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL if args.mode == "teleop" else None,
                 stderr=subprocess.DEVNULL if args.mode == "teleop" else None,
@@ -195,7 +202,8 @@ def main() -> int:
         # 2. Stage 1 Low-Level CPG-RL Locomotion Node (20 Hz)
         ll_cmd = [
             py,
-            str(SCRIPT_DIR / "rospug_locomotion_node.py"),
+            "-m",
+            "rospug_sim.locomotion_node",
             "--profile",
             profile,
             "--backend",
@@ -219,17 +227,19 @@ def main() -> int:
             ll_cmd.append("--quiet")
         ll_proc = subprocess.Popen(
             ll_cmd,
+            env=child_env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL if args.mode == "teleop" else None,
             stderr=subprocess.DEVNULL if args.mode == "teleop" else None,
         )
-        children.append(("rospug_locomotion_node", ll_proc))
+        children.append(("locomotion_node", ll_proc))
         time.sleep(0.5)
 
         # 3. Stage 2B High-Level Navigation / Teleop Node (4 Hz / 10 Hz)
         hl_cmd = [
             py,
-            str(SCRIPT_DIR / "rospug_navigation_node.py"),
+            "-m",
+            "rospug_sim.navigation_node",
             "--mode",
             args.mode,
             "--backend",
@@ -249,8 +259,8 @@ def main() -> int:
             hl_cmd.append("--allow-crab")
         if args.teleop_safety:
             hl_cmd.append("--teleop-safety")
-        hl_proc = subprocess.Popen(hl_cmd)
-        children.append(("rospug_navigation_node", hl_proc))
+        hl_proc = subprocess.Popen(hl_cmd, env=child_env)
+        children.append(("navigation_node", hl_proc))
 
         print("[READY] All deployment nodes running. Press Ctrl+C to stop cleanly.\n")
         while True:

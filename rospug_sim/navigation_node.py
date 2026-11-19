@@ -35,11 +35,12 @@ from sensor_msgs.msg import Imu, LaserScan
 from visualization_msgs.msg import Marker, MarkerArray
 import yaml
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-if str(SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPT_DIR))
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
-from rospug_cpg_core import (
+from rospug_sim.cpg_core import (
+    LOGS_DIR,
     POLICIES_DIR,
     gravity_to_roll_pitch,
     load_policy_runner,
@@ -868,7 +869,7 @@ def main() -> int:
             log_dir = args.log_dir
         else:
             ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-            log_dir = SCRIPT_DIR / "logs" / f"nav_{args.mode}_{ts}"
+            log_dir = LOGS_DIR / f"nav_{args.mode}_{ts}"
 
     rclpy.init()
     node = RospugNavigationNode(

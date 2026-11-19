@@ -6,8 +6,8 @@ CPG-RL policy (60D obs -> 16D PMTG logits -> 12D joint commands).
 
 Usage:
   source /opt/ros/jazzy/setup.bash
-  python3 rospug_locomotion_node.py --profile scratch_omni
-  python3 rospug_locomotion_node.py --profile rear_swing --init-cmd 0.20 0.0 0.0
+  python3 -m rospug_sim.locomotion_node --profile scratch_omni
+  python3 -m rospug_sim.locomotion_node --profile rear_swing --init-cmd 0.20 0.0 0.0
 """
 
 from __future__ import annotations
@@ -28,13 +28,14 @@ from geometry_msgs.msg import Twist
 from sensor_msgs.msg import Imu, JointState
 import torch
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-if str(SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPT_DIR))
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
-from rospug_cpg_core import (
+from rospug_sim.cpg_core import (
     HopfCPGTrot,
     JOINT_NAMES,
+    LOGS_DIR,
     POLICIES_DIR,
     SoftwareActuatorObserver,
     Stage1Config,
@@ -496,7 +497,7 @@ def main() -> int:
             log_dir = args.log_dir
         else:
             ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-            log_dir = SCRIPT_DIR / "logs" / f"locomotion_{ts}"
+            log_dir = LOGS_DIR / f"locomotion_{ts}"
 
     rclpy.init()
     node = RospugLocomotionNode(

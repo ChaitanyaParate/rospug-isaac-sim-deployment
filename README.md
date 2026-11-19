@@ -1,56 +1,113 @@
-# ROSpug Isaac Sim Deployment (`ROS 2 Jazzy`)
+# ROSpug Isaac Sim Deployment
 
-Closed-loop deployment of the trained **ROSpug** hierarchical CPG-RL locomotion and LiDAR navigation policies inside **NVIDIA Isaac Sim 6.0** ([warehouse_ros_pug.usd](file:///home/chaitanya/rospug_sim_deployment/warehouse_ros_pug.usd)) over **ROS 2 Jazzy**.
+![Isaac Sim 6.0](https://img.shields.io/badge/Isaac%20Sim-6.0-76B900?style=flat-square&logo=nvidia)
+![ROS 2 Jazzy](https://img.shields.io/badge/ROS%202-Jazzy-22314E?style=flat-square&logo=ros)
+![PyTorch](https://img.shields.io/badge/PyTorch-2.x-EE4C2C?style=flat-square&logo=pytorch)
+![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python)
+
+Closed-loop deployment of the trained **ROSpug** hierarchical CPG-RL locomotion and LiDAR navigation policies inside **NVIDIA Isaac Sim 6.0** ([scenes/warehouse_ros_pug.usd](scenes/warehouse_ros_pug.usd)) over **ROS 2 Jazzy**.
+
+## Demo
+
+<video src="media/rospug_sim_locomotion.mp4" controls muted playsinline width="100%"></video>
+
+[▶ Watch full 720p autonomous locomotion & navigation video (`1:55`, MP4)](media/rospug_sim_locomotion.mp4)
+
+*Real-time closed-loop Stage 1 CPG-RL locomotion (`20 Hz` policy / `120 Hz` CPG substeps) + Stage 2B LiDAR obstacle avoidance (`4 Hz` policy / `10 Hz` safety) in NVIDIA Isaac Sim 6.0.*
+
+---
 
 ## Architecture
 
 ```text
-Isaac Sim (120 Hz PhysX, warehouse_ros_pug.usd)
-  ├── /scan_rplidar ──► visualize_lidar_rays.py ──► /scan_200, /scan_200/rays
-  │                                                      │
-  ├── /imu ─────────────┬────────────────────────────────▼
-  │                     │                       rospug_navigation_node.py
+Isaac Sim (120 Hz PhysX, scenes/warehouse_ros_pug.usd)
+  ├── /scan_rplidar ──► rospug_sim.visualize_lidar_rays ──► /scan_200, /scan_200/rays
+  │                                                               │
+  ├── /imu ─────────────┬─────────────────────────────────────────▼
+  │                     │                       rospug_sim.navigation_node
   │                     │                       (4 Hz Stage 2B PPO / 10 Hz safety)
   │                     │                                │ /cmd_vel [vx, vy, wz]
   │                     ▼                                ▼
-  └── /joint_states ──► rospug_locomotion_node.py ◄──────┘
+  └── /joint_states ──► rospug_sim.locomotion_node ◄─────┘
                         (20 Hz Stage 1 PPO, 120 Hz CPG substeps)
                                  │ /joint_command (12D position targets)
                                  ▼
                         Isaac Sim ROS_Control (120 Hz)
 ```
 
-- **Stage 2B High-Level Navigation** ([rospug_navigation_node.py](file:///home/chaitanya/rospug_sim_deployment/rospug_navigation_node.py)): Evaluates the 48D PPO navigation policy (`highlevel_nav_policy.pt`) at **4 Hz** on 36-sector `2.5 m` LiDAR clearances (`[-100°, +100°]`), IMU roll/pitch/yaw rate, and previous commands, with **10 Hz** safety reflex checks, `0.40 m` RPLIDAR blind-zone latching, and RViz2 HUD markers (`/scan_200/nav_hud`). Also supports `classical` and `teleop` modes.
-- **Stage 1 Low-Level Locomotion** ([rospug_locomotion_node.py](file:///home/chaitanya/rospug_sim_deployment/rospug_locomotion_node.py), [rospug_cpg_core.py](file:///home/chaitanya/rospug_sim_deployment/rospug_cpg_core.py)): Evaluates the 60D Stage 1 CPG-RL policy (`scratch_omni` by default, or `rear_swing`) every **6 simulation substeps (20 Hz sim time)**, steps the Hopf trot oscillator + `SoftwareActuatorObserver` on every **120 Hz** `/imu` substep (matching Isaac Lab `DirectRLEnv.step()` decimation parity and GPO `tanh`), and publishes 12D joint position targets on `/joint_command`.
-- **200° LiDAR Visualization** ([visualize_lidar_rays.py](file:///home/chaitanya/rospug_sim_deployment/visualize_lidar_rays.py)): Runs `laser_filters` (`/scan_rplidar -> /scan_200`), publishes green hit-ray `LINE_LIST` markers (`/scan_200/rays`), fallback static TF (`world -> base_link -> sim_lidar` if needed), and launches RViz2.
+- **Stage 2B High-Level Navigation** ([rospug_sim/navigation_node.py](rospug_sim/navigation_node.py)): Evaluates the 48D PPO navigation policy (`highlevel_nav_policy.pt`) at **4 Hz** on 36-sector `2.5 m` LiDAR clearances (`[-100°, +100°]`), IMU roll/pitch/yaw rate, and previous commands, with **10 Hz** safety reflex checks, `0.40 m` RPLIDAR blind-zone latching, and RViz2 HUD markers (`/scan_200/nav_hud`). Also supports `classical` and `teleop` modes.
+- **Stage 1 Low-Level Locomotion** ([rospug_sim/locomotion_node.py](rospug_sim/locomotion_node.py), [rospug_sim/cpg_core.py](rospug_sim/cpg_core.py)): Evaluates the 60D Stage 1 CPG-RL policy (`scratch_omni` by default, or `rear_swing`) every **6 simulation substeps (20 Hz sim time)**, steps the Hopf trot oscillator + `SoftwareActuatorObserver` on every **120 Hz** `/imu` substep (matching Isaac Lab `DirectRLEnv.step()` decimation parity and GPO `tanh`), and publishes 12D joint position targets on `/joint_command`.
+- **200° LiDAR Visualization** ([rospug_sim/visualize_lidar_rays.py](rospug_sim/visualize_lidar_rays.py)): Runs `laser_filters` (`/scan_rplidar -> /scan_200`) using [config/scan_200.yaml](config/scan_200.yaml), publishes green hit-ray `LINE_LIST` markers (`/scan_200/rays`), fallback static TF (`world -> base_link -> sim_lidar` if needed), and launches RViz2 with [config/scan_200.rviz](config/scan_200.rviz).
 
 ---
 
-## Repository Contents
+## Repository Structure
+
+```text
+rospug_sim_deployment/
+├── README.md
+├── .gitignore
+├── requirements.txt
+├── deploy_rospug_sim.py              # Unified launcher & session telemetry coordinator
+├── rospug_sim/                       # ROS 2 Python deployment package
+│   ├── __init__.py
+│   ├── cpg_core.py                   # Hopf CPG, observer, PMTG decoder, math, policy loader
+│   ├── locomotion_node.py            # Stage 1 CPG-RL node (20 Hz policy / 120 Hz substeps)
+│   ├── navigation_node.py            # Stage 2B neural avoidance, classical fallback, & teleop
+│   └── visualize_lidar_rays.py       # 200° LaserScan filter, hit-ray markers, & RViz2 launcher
+├── config/                           # ROS 2 filter & RViz2 configs
+│   ├── scan_200.yaml
+│   └── scan_200.rviz
+├── scenes/                           # Isaac Sim USD environment
+│   └── warehouse_ros_pug.usd
+├── policies/                         # Trained TorchScript / ONNX checkpoints & env.yaml
+│   ├── actuator_net.pt
+│   ├── stage1_scratch_omni/
+│   ├── stage1_rear_swing/
+│   └── stage2b_nav/
+├── media/                            # Recorded locomotion & navigation demo media
+│   └── rospug_sim_locomotion.mp4
+└── logs/                             # Runtime telemetry sessions (gitignored)
+```
 
 | Path | Description |
 | :--- | :--- |
-| [deploy_rospug_sim.py](file:///home/chaitanya/rospug_sim_deployment/deploy_rospug_sim.py) | Unified launcher starting LiDAR visualization, locomotion, navigation, and session logging |
-| [rospug_locomotion_node.py](file:///home/chaitanya/rospug_sim_deployment/rospug_locomotion_node.py) | Stage 1 CPG-RL locomotion ROS 2 node (`20 Hz` policy / `120 Hz` CPG substeps) |
-| [rospug_navigation_node.py](file:///home/chaitanya/rospug_sim_deployment/rospug_navigation_node.py) | Stage 2B neural avoidance (`4 Hz`/`10 Hz`), classical reactive fallback, and keyboard teleop |
-| [rospug_cpg_core.py](file:///home/chaitanya/rospug_sim_deployment/rospug_cpg_core.py) | Shared `HopfCPGTrot`, `SoftwareActuatorObserver`, PMTG decoder, quaternion/IMU math, and policy loader |
-| [visualize_lidar_rays.py](file:///home/chaitanya/rospug_sim_deployment/visualize_lidar_rays.py) | 200° `LaserScan` filter, `/scan_200/rays` marker publisher, and RViz2 launcher |
-| [warehouse_ros_pug.usd](file:///home/chaitanya/rospug_sim_deployment/warehouse_ros_pug.usd) | Isaac Sim 6.0 warehouse scene with ROSpug, RTX RPLIDAR S2E, IMU, and ROS 2 OmniGraphs |
-| [policies/](file:///home/chaitanya/rospug_sim_deployment/policies) | Local checkpoints: `stage1_scratch_omni/`, `stage1_rear_swing/`, `stage2b_nav/`, and `actuator_net.pt` |
-| `logs/` | Per-run debug JSONL telemetry and JSON summaries (`session_<timestamp>_<mode>/`) |
+| [deploy_rospug_sim.py](deploy_rospug_sim.py) | Unified launcher starting LiDAR visualization, locomotion, navigation, and session logging |
+| [rospug_sim/locomotion_node.py](rospug_sim/locomotion_node.py) | Stage 1 CPG-RL locomotion ROS 2 node (`20 Hz` policy / `120 Hz` CPG substeps) |
+| [rospug_sim/navigation_node.py](rospug_sim/navigation_node.py) | Stage 2B neural avoidance (`4 Hz`/`10 Hz`), classical reactive fallback, and keyboard teleop |
+| [rospug_sim/cpg_core.py](rospug_sim/cpg_core.py) | Shared `HopfCPGTrot`, `SoftwareActuatorObserver`, PMTG decoder, quaternion/IMU math, and policy loader |
+| [rospug_sim/visualize_lidar_rays.py](rospug_sim/visualize_lidar_rays.py) | 200° `LaserScan` filter, `/scan_200/rays` marker publisher, and RViz2 launcher |
+| [config/](config) | `laser_filters` angular bounds (`scan_200.yaml`) and RViz2 display config (`scan_200.rviz`) |
+| [scenes/warehouse_ros_pug.usd](scenes/warehouse_ros_pug.usd) | Isaac Sim 6.0 warehouse scene with ROSpug, RTX RPLIDAR S2E, IMU, and ROS 2 OmniGraphs |
+| [policies/](policies) | Local checkpoints: `stage1_scratch_omni/`, `stage1_rear_swing/`, `stage2b_nav/`, and `actuator_net.pt` |
+| [media/](media) | Full real-time 720p simulation recording (`rospug_sim_locomotion.mp4`, `1:55`) |
 
 ### Bundled Policies
 
-- `policies/stage1_scratch_omni/` (`policy.pt`, `policy.onnx`, `env.yaml`): Stage 1 `scratch_omni` checkpoint — default low-level controller (matches the frozen Stage 1 policy used to train Stage 2B navigation).
-- `policies/stage1_rear_swing/` (`policy.pt`, `policy.onnx`, `env.yaml`): Stage 1 `rear_swing` checkpoint with higher rear calf swing envelope (`pmtg_calf_amp_max_rear = 0.75`).
-- `policies/stage2b_nav/` (`highlevel_nav_policy.pt`, `highlevel_nav_policy.onnx`, `env.yaml`): Stage 2B neural obstacle avoidance policy (`48D -> 3D`).
-- `policies/actuator_net.pt`: Trained ActuatorNet MLP (`--actuation-mode actuator_net` requires `stiffness=0, damping=0` in USD; default deployment uses `position` mode with USD PD gains below).
+- [policies/stage1_scratch_omni/](policies/stage1_scratch_omni) (`policy.pt`, `policy.onnx`, `env.yaml`): Stage 1 `scratch_omni` checkpoint — default low-level controller (matches the frozen Stage 1 policy used to train Stage 2B navigation).
+- [policies/stage1_rear_swing/](policies/stage1_rear_swing) (`policy.pt`, `policy.onnx`, `env.yaml`): Stage 1 `rear_swing` checkpoint with higher rear calf swing envelope (`pmtg_calf_amp_max_rear = 0.75`).
+- [policies/stage2b_nav/](policies/stage2b_nav) (`highlevel_nav_policy.pt`, `highlevel_nav_policy.onnx`, `env.yaml`): Stage 2B neural obstacle avoidance policy (`48D -> 3D`).
+- [policies/actuator_net.pt](policies/actuator_net.pt): Trained ActuatorNet MLP (`--actuation-mode actuator_net` requires `stiffness=0, damping=0` in USD; default deployment uses `position` mode with USD PD gains below).
+
+---
+
+## Prerequisites & Installation
+
+- **NVIDIA Isaac Sim 6.0** with ROS 2 Jazzy bridge enabled
+- **ROS 2 Jazzy** with `laser_filters` and `rviz2`:
+  ```bash
+  sudo apt install ros-jazzy-laser-filters ros-jazzy-rviz2
+  ```
+- **Python 3.12+** dependencies (see [requirements.txt](requirements.txt)):
+  ```bash
+  pip install -r requirements.txt
+  ```
 
 ---
 
 ## Isaac Sim USD Physics Setup
 
-[warehouse_ros_pug.usd](file:///home/chaitanya/rospug_sim_deployment/warehouse_ros_pug.usd) is configured to match the Isaac Lab training plant in PhysX (`120 Hz`):
+[scenes/warehouse_ros_pug.usd](scenes/warehouse_ros_pug.usd) is configured to match the Isaac Lab training plant in PhysX (`120 Hz`):
 
 - **Physics Scene (`/PhysicsScene`):** `physxScene:timeStepsPerSecond = 120`
 - **Ground Material (`/Lab/PhysicsMaterial`):** `staticFriction = 1.0`, `dynamicFriction = 1.0`, `restitution = 0.0` (bound to `/Lab/WarehouseRoot/Structure/floor`)
@@ -65,12 +122,12 @@ Isaac Sim (120 Hz PhysX, warehouse_ros_pug.usd)
 
 ## Quick Start
 
-1. Open [warehouse_ros_pug.usd](file:///home/chaitanya/rospug_sim_deployment/warehouse_ros_pug.usd) in **Isaac Sim** and press **Play** (wait until `/imu`, `/joint_states`, and `/scan_rplidar` are publishing).
-2. In a terminal, source ROS 2 Jazzy and launch the full stack:
+1. Open [scenes/warehouse_ros_pug.usd](scenes/warehouse_ros_pug.usd) in **Isaac Sim** and press **Play** (wait until `/imu`, `/joint_states`, and `/scan_rplidar` are publishing).
+2. In a terminal, source ROS 2 Jazzy and launch the full stack from the repository root:
 
 ```bash
 source /opt/ros/jazzy/setup.bash
-python3 /home/chaitanya/rospug_sim_deployment/deploy_rospug_sim.py --mode neural
+python3 deploy_rospug_sim.py --mode neural
 ```
 
 ### Common Launch Options
@@ -110,13 +167,13 @@ python3 deploy_rospug_sim.py --mode neural --allow-crab
 source /opt/ros/jazzy/setup.bash
 
 # 1. LiDAR filter + RViz2
-python3 visualize_lidar_rays.py
+python3 -m rospug_sim.visualize_lidar_rays
 
 # 2. Stage 1 Locomotion only (walk forward at 0.20 m/s without high-level nav)
-python3 rospug_locomotion_node.py --profile scratch_omni --init-cmd 0.20 0.0 0.0
+python3 -m rospug_sim.locomotion_node --profile scratch_omni --init-cmd 0.20 0.0 0.0
 
 # 3. Stage 2B Navigation only
-python3 rospug_navigation_node.py --mode neural
+python3 -m rospug_sim.navigation_node --mode neural
 ```
 
 ---
@@ -152,6 +209,5 @@ Unless `--no-log` is passed, `deploy_rospug_sim.py` writes each run to `logs/ses
 ## Notes & Troubleshooting
 
 - **Inference Backend:** Uses `torch.jit.load` (`TorchScript`, ~`0.3 ms`/step on CPU) when `onnxruntime` is not installed (`--backend auto`).
-- **RPLIDAR S2E Blind Zone (`< 0.40 m`):** Isaac Sim's `RPLIDAR_S2E` returns `-1.0` for hits closer than `0.40 m`. `rospug_navigation_node.py` latches empty sectors adjacent to near returns (`< 0.46 m`) or previously `< 0.58 m` to `0.36 m` so side walls do not falsely look like open `2.50 m` space.
-- **Automatic Sim Reset Handling:** If you stop and restart Play in Isaac Sim (`imu_stamp_sec` rewinds), `rospug_locomotion_node.py` automatically resets its Hopf CPG oscillator, software actuator observer, and `previous_actions`.
-
+- **RPLIDAR S2E Blind Zone (`< 0.40 m`):** Isaac Sim's `RPLIDAR_S2E` returns `-1.0` for hits closer than `0.40 m`. [rospug_sim/navigation_node.py](rospug_sim/navigation_node.py) latches empty sectors adjacent to near returns (`< 0.46 m`) or previously `< 0.58 m` to `0.36 m` so side walls do not falsely look like open `2.50 m` space.
+- **Automatic Sim Reset Handling:** If you stop and restart Play in Isaac Sim (`imu_stamp_sec` rewinds), [rospug_sim/locomotion_node.py](rospug_sim/locomotion_node.py) automatically resets its Hopf CPG oscillator, software actuator observer, and `previous_actions`.

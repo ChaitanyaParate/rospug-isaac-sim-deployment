@@ -11,7 +11,7 @@ What it does:
 
 Run after sourcing ROS 2 Jazzy:
     source /opt/ros/jazzy/setup.bash
-    python3 ~/visualize_lidar_rays.py
+    python3 -m rospug_sim.visualize_lidar_rays
 
 The raw Isaac Sim topic /scan_rplidar is never modified.
 """
@@ -51,8 +51,9 @@ RAY_STRIDE = 10
 RAY_LINE_WIDTH_METRES = 0.002
 RAY_LIFETIME_SECONDS = 0.25
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
 FILTER_NODE_NAME = "/scan_to_scan_filter_chain"
-FILTER_CONFIG_DIR = Path.home() / "lidar_filter"
+FILTER_CONFIG_DIR = REPO_ROOT / "config"
 FILTER_YAML_PATH = FILTER_CONFIG_DIR / "scan_200.yaml"
 RVIZ_CONFIG_PATH = FILTER_CONFIG_DIR / "scan_200.rviz"
 
@@ -208,10 +209,12 @@ _CHILD_PROCESSES: list[subprocess.Popen] = []
 
 
 def write_runtime_configs() -> None:
-    """Write the filter params and RViz display configuration locally."""
+    """Ensure the filter params and RViz display configuration exist locally."""
     FILTER_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    FILTER_YAML_PATH.write_text(FILTER_YAML, encoding="utf-8")
-    RVIZ_CONFIG_PATH.write_text(RVIZ_CONFIG, encoding="utf-8")
+    if not FILTER_YAML_PATH.exists():
+        FILTER_YAML_PATH.write_text(FILTER_YAML, encoding="utf-8")
+    if not RVIZ_CONFIG_PATH.exists():
+        RVIZ_CONFIG_PATH.write_text(RVIZ_CONFIG, encoding="utf-8")
 
 
 def command_exists(command: str) -> bool:

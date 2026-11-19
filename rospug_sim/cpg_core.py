@@ -2,9 +2,9 @@
 """Shared ROSpug Stage 1 CPG-RL kinematics, observer, and policy utilities.
 
 Matches the exact observation/action contract and CPG parameters of:
-  - /home/chaitanya/rospug/source/rospug/rospug/robots/cpg.py
-  - /home/chaitanya/rospug/source/rospug/rospug/tasks/direct/rospug/rospug_env.py
-  - /home/chaitanya/rospug/source/rospug/rospug/tasks/direct/rospug_nav/rospug_nav_env.py
+  - rospug/robots/cpg.py
+  - rospug/tasks/direct/rospug/rospug_env.py
+  - rospug/tasks/direct/rospug_nav/rospug_nav_env.py
 """
 
 from __future__ import annotations
@@ -20,8 +20,12 @@ import torch
 import yaml
 
 
-DEPLOYMENT_DIR = Path(__file__).resolve().parent
-POLICIES_DIR = DEPLOYMENT_DIR / "policies"
+PACKAGE_DIR = Path(__file__).resolve().parent
+REPO_ROOT = PACKAGE_DIR.parent
+DEPLOYMENT_DIR = REPO_ROOT
+POLICIES_DIR = REPO_ROOT / "policies"
+CONFIG_DIR = REPO_ROOT / "config"
+LOGS_DIR = REPO_ROOT / "logs"
 
 # Leg and joint ordering (exact Isaac Lab USD joint ordering)
 LEG_ORDER = ["lf", "lb", "rf", "rb"]

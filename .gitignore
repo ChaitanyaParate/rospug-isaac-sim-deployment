@@ -6,9 +6,12 @@ __pycache__/
 .pytest_cache/
 .venv/
 venv/
+build/
+dist/
 
 # Runtime telemetry & debug session logs
 logs/
+*.log
 
 # Isaac Sim / USD backups & temporary files
 *.usd.bak
@@ -21,4 +24,3 @@ logs/
 .vscode/
 .idea/
 .DS_Store
-
