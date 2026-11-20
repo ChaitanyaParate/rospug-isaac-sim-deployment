@@ -183,6 +183,7 @@ class RospugNavigationNode(Node):
         front_stop_dist: float = 0.46,
         max_avoid_turn_deg: float = 95.0,
         allow_crab: bool = False,
+        max_cmd_vy: float = 0.04,
         teleop_safety: bool = False,
         enable_log: bool = False,
         log_dir: Optional[Path] = None,
@@ -199,6 +200,7 @@ class RospugNavigationNode(Node):
         self.declare_parameter("front_stop_dist", float(front_stop_dist))
         self.declare_parameter("max_avoid_turn_deg", float(max_avoid_turn_deg))
         self.declare_parameter("allow_crab", bool(allow_crab))
+        self.declare_parameter("max_cmd_vy", float(max_cmd_vy))
         self.declare_parameter("teleop_safety", bool(teleop_safety))
         self.declare_parameter("enable_log", bool(enable_log))
         self.declare_parameter("log_dir", str(log_dir) if log_dir is not None else "")
@@ -224,7 +226,8 @@ class RospugNavigationNode(Node):
         nav_cfg = self._load_nav_yaml(resolved_policy_dir / "env.yaml")
         self.min_cruise_vx = float(nav_cfg.get("min_cruise_vx", 0.12))
         self.max_vx = float(nav_cfg.get("max_cmd_vx", 0.22))
-        self.max_vy = float(nav_cfg.get("max_cmd_vy", 0.06)) if self.allow_crab else 0.0
+        configured_max_vy = max(0.0, float(self.get_parameter("max_cmd_vy").value))
+        self.max_vy = configured_max_vy if self.allow_crab else 0.0
         self.max_wz = float(nav_cfg.get("max_cmd_wz", 0.35))
         self.cmd_ema_alpha = float(nav_cfg.get("cmd_ema_alpha", 0.65))
         self.lidar_max_dist = float(nav_cfg.get("lidar_max_dist", 2.5))
@@ -874,7 +877,13 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--allow-crab",
         action="store_true",
-        help="Allow lateral vy crabbing during neural navigation (disabled by default to reduce roll)",
+        help="Allow lateral vy crabbing during navigation (disabled by default to reduce roll)",
+    )
+    parser.add_argument(
+        "--max-cmd-vy",
+        type=float,
+        default=0.04,
+        help="Lateral vy speed cap (m/s) when --allow-crab is enabled (default: 0.04)",
     )
     parser.add_argument(
         "--teleop-safety",
@@ -905,6 +914,7 @@ def main() -> int:
             front_stop_dist=args.front_stop_dist,
             max_avoid_turn_deg=args.max_avoid_turn_deg,
             allow_crab=args.allow_crab,
+            max_cmd_vy=args.max_cmd_vy,
             teleop_safety=args.teleop_safety,
             enable_log=(args.log or args.log_dir is not None) and not args.no_log,
             log_dir=args.log_dir,

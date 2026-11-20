@@ -30,6 +30,7 @@ rospug_navigation_node:
     front_stop_dist: 0.46
     max_avoid_turn_deg: 95.0
     allow_crab: false
+    max_cmd_vy: 0.04                 # Lateral vy cap (m/s) when allow_crab is true
     teleop_safety: false
     enable_log: false
     log_dir: ""                      # Optional explicit log dir; empty uses launch session dir or logs/
