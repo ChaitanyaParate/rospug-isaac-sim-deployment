@@ -97,8 +97,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--calf-scale", type=float, default=1.0, help="Scale on Stage 1 calf swing amplitude (default: 1.0)")
     parser.add_argument("--roll-damping-gain", type=float, default=0.0, help="Roll-rate damping on hip abduction (default: 0.0)")
     parser.add_argument("--roll-comp-gain", type=float, default=None, help="Override pmtg_roll_comp_gain (default: env.yaml 0.35)")
-    parser.add_argument("--log-dir", type=Path, default=None, help="Session log directory (default: ./logs/session_<ts>_<mode>)")
-    parser.add_argument("--no-log", action="store_true", help="Disable JSON debug logging")
+    parser.add_argument("--log-dir", type=Path, default=None, help="Session log directory (enables logging into this dir)")
+    parser.add_argument("--log", action="store_true", help="Enable JSONL/JSON debug telemetry logging under logs/")
+    parser.add_argument("--no-log", action="store_true", help="Disable JSON debug logging (default)")
     parser.add_argument("--teleop-safety", action="store_true", help="Enable <0.22m reflex override in teleop mode")
     return parser.parse_args()
 
@@ -115,7 +116,8 @@ def main() -> int:
         profile = "scratch_omni"
 
     session_log_dir = None
-    if not args.no_log:
+    log_enabled = (args.log or args.log_dir is not None) and not args.no_log
+    if log_enabled:
         if args.log_dir is not None:
             session_log_dir = args.log_dir
         else:

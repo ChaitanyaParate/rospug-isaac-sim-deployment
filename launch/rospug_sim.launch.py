@@ -1,0 +1,270 @@
+"""ROS 2 Launch file for ROSpug hierarchical CPG-RL Isaac Sim deployment.
+
+Examples:
+  ros2 launch rospug_sim rospug_sim.launch.py
+  ros2 launch rospug_sim rospug_sim.launch.py mode:=classical rviz:=false
+  ros2 launch rospug_sim rospug_sim.launch.py params_file:=/path/to/my_params.yaml
+  ros2 launch rospug_sim rospug_sim.launch.py profile:=rear_swing allow_crab:=true
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+import os
+from pathlib import Path
+import subprocess
+import yaml
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+
+def _as_bool(val: str) -> bool:
+    return str(val).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _tf_topic_has_publisher() -> bool:
+    for topic in ("/tf", "/tf_static"):
+        try:
+            res = subprocess.run(
+                ["ros2", "topic", "info", topic],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            for line in res.stdout.splitlines():
+                if line.strip().startswith("Publisher count:"):
+                    if int(line.split(":", 1)[1].strip()) > 0:
+                        return True
+        except Exception:
+            pass
+    return False
+
+
+def _default_session_log_dir(mode_label: str) -> str:
+    # Prefer repo-local logs/ when running from source checkout, else CWD/logs
+    pkg_share = Path(get_package_share_directory("rospug_sim"))
+    source_root = Path(__file__).resolve().parent.parent
+    base = source_root / "logs" if (source_root / "deploy_rospug_sim.py").is_file() else Path.cwd() / "logs"
+    if not os.access(base.parent if base.parent.exists() else Path.home(), os.W_OK):
+        base = Path.home() / ".ros" / "rospug_sim" / "logs"
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    tag = mode_label if mode_label else "launch"
+    session_dir = base / f"session_{ts}_{tag}"
+    return str(session_dir)
+
+
+def _launch_setup(context, *args, **kwargs):
+    pkg_share = Path(get_package_share_directory("rospug_sim"))
+    params_file = LaunchConfiguration("params_file").perform(context)
+    mode_arg = LaunchConfiguration("mode").perform(context).strip()
+    profile_arg = LaunchConfiguration("profile").perform(context).strip()
+    actuation_arg = LaunchConfiguration("actuation_mode").perform(context).strip()
+    backend_arg = LaunchConfiguration("backend").perform(context).strip()
+    allow_crab_arg = LaunchConfiguration("allow_crab").perform(context).strip()
+    enable_vis = _as_bool(LaunchConfiguration("enable_vis").perform(context))
+    enable_rviz = _as_bool(LaunchConfiguration("rviz").perform(context))
+    enable_nav = _as_bool(LaunchConfiguration("enable_nav").perform(context))
+    fallback_tf_mode = LaunchConfiguration("publish_fallback_tf").perform(context).strip().lower()
+    enable_log_arg = LaunchConfiguration("enable_log").perform(context).strip()
+    log_dir_arg = LaunchConfiguration("log_dir").perform(context).strip()
+
+    ll_overrides: dict = {}
+    hl_overrides: dict = {}
+    if profile_arg:
+        ll_overrides["profile"] = profile_arg
+    if actuation_arg:
+        ll_overrides["actuation_mode"] = actuation_arg
+    if backend_arg:
+        ll_overrides["backend"] = backend_arg
+        hl_overrides["backend"] = backend_arg
+    if mode_arg:
+        hl_overrides["mode"] = mode_arg
+    if allow_crab_arg:
+        hl_overrides["allow_crab"] = _as_bool(allow_crab_arg)
+    yaml_ll_log = False
+    yaml_hl_log = False
+    try:
+        with open(params_file, "r", encoding="utf-8") as yf:
+            ydata = yaml.safe_load(yf) or {}
+        yaml_ll_log = bool(ydata.get("rospug_locomotion_node", {}).get("ros__parameters", {}).get("enable_log", False))
+        yaml_hl_log = bool(ydata.get("rospug_navigation_node", {}).get("ros__parameters", {}).get("enable_log", False))
+    except Exception:
+        pass
+
+    if enable_log_arg:
+        ll_log_enabled = _as_bool(enable_log_arg)
+        hl_log_enabled = ll_log_enabled
+        ll_overrides["enable_log"] = ll_log_enabled
+        hl_overrides["enable_log"] = hl_log_enabled
+    elif log_dir_arg:
+        ll_log_enabled = True
+        hl_log_enabled = True
+        ll_overrides["enable_log"] = True
+        hl_overrides["enable_log"] = True
+    else:
+        ll_log_enabled = yaml_ll_log
+        hl_log_enabled = yaml_hl_log
+
+    if ll_log_enabled or hl_log_enabled:
+        resolved_log_dir = log_dir_arg or _default_session_log_dir(mode_arg or "neural")
+        if ll_log_enabled:
+            ll_overrides["log_dir"] = resolved_log_dir
+        if hl_log_enabled:
+            hl_overrides["log_dir"] = resolved_log_dir
+
+    actions = []
+
+    # 1. LiDAR filter + ray marker viewer + RViz2 + fallback TF
+    if enable_vis:
+        scan_yaml = str(pkg_share / "config" / "scan_200.yaml")
+        scan_rviz = str(pkg_share / "config" / "scan_200.rviz")
+
+        actions.append(
+            Node(
+                package="laser_filters",
+                executable="scan_to_scan_filter_chain",
+                name="scan_to_scan_filter_chain",
+                parameters=[scan_yaml],
+                remappings=[("scan", "/scan_rplidar"), ("scan_filtered", "/scan_200")],
+                output="screen",
+            )
+        )
+        actions.append(
+            Node(
+                package="rospug_sim",
+                executable="visualize_lidar_rays",
+                name="lidar_200_ray_viewer",
+                parameters=[params_file, {"standalone": False}],
+                output="screen",
+            )
+        )
+
+        add_tf = False
+        if fallback_tf_mode == "true":
+            add_tf = True
+        elif fallback_tf_mode == "auto":
+            add_tf = not _tf_topic_has_publisher()
+
+        if add_tf:
+            actions.append(
+                Node(
+                    package="tf2_ros",
+                    executable="static_transform_publisher",
+                    name="rospug_world_to_base_tf",
+                    arguments=["0", "0", "0", "0", "0", "0", "world", "base_link"],
+                )
+            )
+            actions.append(
+                Node(
+                    package="tf2_ros",
+                    executable="static_transform_publisher",
+                    name="rospug_base_to_lidar_tf",
+                    arguments=["0.0985", "0.0", "0.0954", "0", "0", "0", "base_link", "sim_lidar"],
+                )
+            )
+
+        if enable_rviz:
+            actions.append(
+                Node(
+                    package="rviz2",
+                    executable="rviz2",
+                    name="rviz2",
+                    arguments=["-d", scan_rviz],
+                    output="screen",
+                )
+            )
+
+    # 2. Stage 1 Low-Level CPG-RL Locomotion Node
+    ll_params = [params_file] + ([ll_overrides] if ll_overrides else [])
+    actions.append(
+        Node(
+            package="rospug_sim",
+            executable="locomotion_node",
+            name="rospug_locomotion_node",
+            parameters=ll_params,
+            output="screen",
+        )
+    )
+
+    # 3. Stage 2B High-Level Navigation Node (interactive teleop runs in a foreground TTY)
+    if enable_nav:
+        if mode_arg == "teleop":
+            actions.append(
+                LogInfo(
+                    msg=(
+                        "[rospug_sim] mode:=teleop requires interactive terminal stdin; skipping background "
+                        "navigation_node. Run in another terminal: "
+                        "ros2 run rospug_sim navigation_node --ros-args -p mode:=teleop"
+                    )
+                )
+            )
+        else:
+            hl_params = [params_file] + ([hl_overrides] if hl_overrides else [])
+            actions.append(
+                Node(
+                    package="rospug_sim",
+                    executable="navigation_node",
+                    name="rospug_navigation_node",
+                    parameters=hl_params,
+                    output="screen",
+                )
+            )
+
+    return actions
+
+
+def generate_launch_description() -> LaunchDescription:
+    pkg_share = Path(get_package_share_directory("rospug_sim"))
+    default_params = str(pkg_share / "config" / "rospug_params.yaml")
+
+    return LaunchDescription(
+        [
+            DeclareLaunchArgument(
+                "params_file",
+                default_value=default_params,
+                description="Path to ROS 2 parameter YAML file",
+            ),
+            DeclareLaunchArgument(
+                "mode",
+                default_value="",
+                description="Optional override for navigation mode (neural | classical | teleop); empty uses YAML",
+            ),
+            DeclareLaunchArgument(
+                "profile",
+                default_value="",
+                description="Optional override for Stage 1 profile (scratch_omni | rear_swing); empty uses YAML",
+            ),
+            DeclareLaunchArgument(
+                "actuation_mode",
+                default_value="",
+                description="Optional override for actuation_mode (position | actuator_net); empty uses YAML",
+            ),
+            DeclareLaunchArgument(
+                "backend",
+                default_value="",
+                description="Optional override for inference backend (auto | torch | onnx); empty uses YAML",
+            ),
+            DeclareLaunchArgument(
+                "allow_crab",
+                default_value="",
+                description="Optional bool override for lateral vy crabbing during neural nav; empty uses YAML",
+            ),
+            DeclareLaunchArgument("enable_vis", default_value="true", description="Launch LiDAR filter and ray markers"),
+            DeclareLaunchArgument("rviz", default_value="true", description="Launch RViz2 GUI"),
+            DeclareLaunchArgument(
+                "publish_fallback_tf",
+                default_value="auto",
+                description="Publish static world->base_link->sim_lidar TFs if missing (auto | true | false)",
+            ),
+            DeclareLaunchArgument("enable_nav", default_value="true", description="Launch Stage 2B navigation node"),
+            DeclareLaunchArgument("enable_log", default_value="", description="Optional bool override for JSONL logging"),
+            DeclareLaunchArgument("log_dir", default_value="", description="Optional shared session log directory"),
+            OpaqueFunction(function=_launch_setup),
+        ]
+    )
+

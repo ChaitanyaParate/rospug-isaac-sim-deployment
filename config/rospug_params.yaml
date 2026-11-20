@@ -1,0 +1,47 @@
+# Default ROS 2 parameters for ROSpug hierarchical RL Isaac Sim deployment.
+# Override any section via:
+#   ros2 launch rospug_sim rospug_sim.launch.py params_file:=/path/to/custom.yaml
+
+rospug_locomotion_node:
+  ros__parameters:
+    profile: "scratch_omni"          # "scratch_omni" | "rear_swing"
+    policy_dir: ""                   # Optional explicit override path; empty uses profile under policies/
+    backend: "auto"                  # "auto" | "torch" | "onnx"
+    actuation_mode: "position"       # "position" | "actuator_net"
+    cmd_timeout: 1.0                 # Seconds without /cmd_vel before zeroing command (0 disables)
+    init_cmd: [0.0, 0.0, 0.0]        # Initial [vx, vy, wz] before /cmd_vel arrives
+    rate_hz: 20.0
+    hip_res_scale: 1.0
+    calf_scale: 1.0
+    roll_damping_gain: 0.0
+    roll_comp_gain: -1.0             # < 0.0 uses env.yaml default (0.35)
+    enable_log: false
+    log_dir: ""                      # Optional explicit log dir; empty uses launch session dir or logs/
+    quiet: false
+
+rospug_navigation_node:
+  ros__parameters:
+    mode: "neural"                   # "neural" | "classical" | "teleop"
+    policy_dir: ""                   # Optional explicit override path; empty uses policies/stage2b_nav
+    backend: "auto"                  # "auto" | "torch" | "onnx"
+    rate_hz: 10.0
+    neural_hz: 4.0
+    lidar_yaw_offset_deg: 0.0
+    front_stop_dist: 0.46
+    max_avoid_turn_deg: 95.0
+    allow_crab: false
+    teleop_safety: false
+    enable_log: false
+    log_dir: ""                      # Optional explicit log dir; empty uses launch session dir or logs/
+    quiet: false
+
+lidar_200_ray_viewer:
+  ros__parameters:
+    raw_scan_topic: "/scan_rplidar"
+    filtered_scan_topic: "/scan_200"
+    ray_marker_topic: "/scan_200/rays"
+    ray_stride: 10
+    line_width: 0.002
+    ray_lifetime: 0.25
+    standalone: false                # False when laser_filters / TF / RViz2 are managed by launch file
+

@@ -32,10 +32,17 @@ from typing import Optional
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy, HistoryPolicy
+from rclpy.utilities import remove_ros_args
 from sensor_msgs.msg import LaserScan
 from visualization_msgs.msg import Marker
 from geometry_msgs.msg import Point
 from builtin_interfaces.msg import Duration
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from rospug_sim.cpg_core import CONFIG_DIR
 
 
 # ---------------------------------------------------------------------------
@@ -51,9 +58,8 @@ RAY_STRIDE = 10
 RAY_LINE_WIDTH_METRES = 0.002
 RAY_LIFETIME_SECONDS = 0.25
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
 FILTER_NODE_NAME = "/scan_to_scan_filter_chain"
-FILTER_CONFIG_DIR = REPO_ROOT / "config"
+FILTER_CONFIG_DIR = CONFIG_DIR
 FILTER_YAML_PATH = FILTER_CONFIG_DIR / "scan_200.yaml"
 RVIZ_CONFIG_PATH = FILTER_CONFIG_DIR / "scan_200.rviz"
 
@@ -331,10 +337,28 @@ def ensure_rviz_frame_available() -> Optional[subprocess.Popen]:
 class LidarRayViewer(Node):
     """Draw sparse green line segments for valid hits in the filtered 200° scan."""
 
-    def __init__(self, ray_stride: int = RAY_STRIDE, line_width: float = RAY_LINE_WIDTH_METRES):
+    def __init__(
+        self,
+        ray_stride: int = RAY_STRIDE,
+        line_width: float = RAY_LINE_WIDTH_METRES,
+        standalone: bool = True,
+    ):
         super().__init__("lidar_200_ray_viewer")
-        self.ray_stride = max(1, int(ray_stride))
-        self.line_width = max(0.0005, float(line_width))
+        self.declare_parameter("raw_scan_topic", RAW_SCAN_TOPIC)
+        self.declare_parameter("filtered_scan_topic", FILTERED_SCAN_TOPIC)
+        self.declare_parameter("ray_marker_topic", RAY_MARKER_TOPIC)
+        self.declare_parameter("lidar_frame", LIDAR_FRAME)
+        self.declare_parameter("ray_stride", int(ray_stride))
+        self.declare_parameter("line_width", float(line_width))
+        self.declare_parameter("ray_lifetime", float(RAY_LIFETIME_SECONDS))
+        self.declare_parameter("standalone", bool(standalone))
+
+        self.filtered_scan_topic = str(self.get_parameter("filtered_scan_topic").value)
+        self.ray_marker_topic = str(self.get_parameter("ray_marker_topic").value)
+        self.ray_stride = max(1, int(self.get_parameter("ray_stride").value))
+        self.line_width = max(0.0005, float(self.get_parameter("line_width").value))
+        self.ray_lifetime = max(0.05, float(self.get_parameter("ray_lifetime").value))
+        self.standalone = bool(self.get_parameter("standalone").value)
         self.scan_count = 0
 
         qos = QoSProfile(
@@ -346,19 +370,19 @@ class LidarRayViewer(Node):
 
         self.marker_pub = self.create_publisher(
             Marker,
-            RAY_MARKER_TOPIC,
+            self.ray_marker_topic,
             qos,
         )
         self.scan_sub = self.create_subscription(
             LaserScan,
-            FILTERED_SCAN_TOPIC,
+            self.filtered_scan_topic,
             self.scan_callback,
             qos,
         )
 
         self.get_logger().info(
-            f"Ray viewer subscribed to {FILTERED_SCAN_TOPIC}; "
-            f"publishing green hit rays on {RAY_MARKER_TOPIC}."
+            f"Ray viewer subscribed to {self.filtered_scan_topic}; "
+            f"publishing green hit rays on {self.ray_marker_topic}."
         )
 
     def scan_callback(self, scan: LaserScan) -> None:
@@ -374,7 +398,7 @@ class LidarRayViewer(Node):
         marker.color.g = 1.0
         marker.color.b = 0.20
         marker.color.a = 1.0
-        marker.lifetime = Duration(sec=0, nanosec=int(RAY_LIFETIME_SECONDS * 1e9))
+        marker.lifetime = Duration(sec=0, nanosec=int(self.ray_lifetime * 1e9))
 
         origin = Point(x=0.0, y=0.0, z=0.0)
         valid_hits = 0
@@ -422,7 +446,7 @@ def cleanup() -> None:
                 process.kill()
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Launch the 200-degree ROS 2 LiDAR filter, ray markers, and RViz2."
     )
@@ -437,56 +461,62 @@ def parse_args() -> argparse.Namespace:
         help="Run the filter/ray publisher without opening RViz2.",
     )
     parser.add_argument(
+        "--no-standalone",
+        action="store_true",
+        help="Run only the LidarRayViewer node without spawning laser_filters/TF/RViz2 child processes.",
+    )
+    parser.add_argument(
         "--ray-stride",
         type=int,
         default=RAY_STRIDE,
         help="Draw one out of every N valid returns (default: 10; use 1 for every hit).",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def main() -> int:
-    args = parse_args()
+    cli_args = remove_ros_args(args=sys.argv)[1:]
+    args = parse_args(cli_args)
 
-    if not command_exists("ros2"):
-        print("[ERROR] ROS 2 is not available in PATH. Run: source /opt/ros/jazzy/setup.bash", file=sys.stderr)
-        return 2
-    if not args.no_rviz and not command_exists("rviz2"):
-        print("[ERROR] rviz2 was not found. Install/source the ROS 2 RViz packages first.", file=sys.stderr)
-        return 2
-
-    write_runtime_configs()
-
-    filter_process = None
-    tf_process = None
-    rviz_process = None
     node = None
-
     try:
-        filter_process = ensure_filter_running(force=args.force_filter)
-        # Give a newly started filter and DDS discovery a moment to initialize.
-        time.sleep(1.5)
+        rclpy.init(args=sys.argv)
+        node = LidarRayViewer(
+            ray_stride=args.ray_stride,
+            standalone=not args.no_standalone,
+        )
 
-        tf_process = ensure_rviz_frame_available()
-        if tf_process is not None:
-            time.sleep(0.5)
+        if node.standalone:
+            if not command_exists("ros2"):
+                print("[ERROR] ROS 2 is not available in PATH. Run: source /opt/ros/jazzy/setup.bash", file=sys.stderr)
+                return 2
+            if not args.no_rviz and not command_exists("rviz2"):
+                print("[ERROR] rviz2 was not found. Install/source the ROS 2 RViz packages first.", file=sys.stderr)
+                return 2
 
-        rclpy.init()
-        node = LidarRayViewer(ray_stride=args.ray_stride)
+            write_runtime_configs()
 
-        if not args.no_rviz:
-            print(f"[INFO] Opening RViz2 with {RVIZ_CONFIG_PATH} ...")
-            rviz_process = start_child_process(
-                ["rviz2", "-d", str(RVIZ_CONFIG_PATH)],
-                "RViz2",
-            )
+            ensure_filter_running(force=args.force_filter)
+            # Give a newly started filter and DDS discovery a moment to initialize.
+            time.sleep(1.5)
 
-        print("\n[READY] 200-degree LiDAR visualization is running.")
-        print(f"  Raw scan:      {RAW_SCAN_TOPIC}")
-        print(f"  Filtered scan: {FILTERED_SCAN_TOPIC}")
-        print(f"  Hit-ray marker:{RAY_MARKER_TOPIC}")
-        print(f"  Fixed frame:   {LIDAR_FRAME}")
-        print("Press Ctrl+C in this terminal to stop the processes started by this script.\n")
+            tf_process = ensure_rviz_frame_available()
+            if tf_process is not None:
+                time.sleep(0.5)
+
+            if not args.no_rviz:
+                print(f"[INFO] Opening RViz2 with {RVIZ_CONFIG_PATH} ...")
+                start_child_process(
+                    ["rviz2", "-d", str(RVIZ_CONFIG_PATH)],
+                    "RViz2",
+                )
+
+            print("\n[READY] 200-degree LiDAR visualization is running.")
+            print(f"  Raw scan:      {RAW_SCAN_TOPIC}")
+            print(f"  Filtered scan: {FILTERED_SCAN_TOPIC}")
+            print(f"  Hit-ray marker:{RAY_MARKER_TOPIC}")
+            print(f"  Fixed frame:   {LIDAR_FRAME}")
+            print("Press Ctrl+C in this terminal to stop the processes started by this script.\n")
 
         rclpy.spin(node)
         return 0

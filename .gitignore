@@ -8,10 +8,15 @@ __pycache__/
 venv/
 build/
 dist/
+install/
+log/
 
 # Runtime telemetry & debug session logs
 logs/
 *.log
+
+# Optional offline localized Isaac Sim cloud textures/MDLs (--localize-cloud)
+scenes/assets/nvidia_6_0/
 
 # Isaac Sim / USD backups & temporary files
 *.usd.bak

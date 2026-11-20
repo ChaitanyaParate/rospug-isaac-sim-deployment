@@ -29,6 +29,7 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.utilities import remove_ros_args
 from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import Point, Twist
 from sensor_msgs.msg import Imu, LaserScan
@@ -174,7 +175,7 @@ class RospugNavigationNode(Node):
     def __init__(
         self,
         mode: str = "neural",
-        policy_dir: Path = DEFAULT_NAV_POLICY_DIR,
+        policy_dir: Optional[Path] = None,
         backend: str = "auto",
         rate_hz: float = 10.0,
         neural_hz: float = 4.0,
@@ -183,26 +184,47 @@ class RospugNavigationNode(Node):
         max_avoid_turn_deg: float = 95.0,
         allow_crab: bool = False,
         teleop_safety: bool = False,
+        enable_log: bool = False,
         log_dir: Optional[Path] = None,
         quiet: bool = False,
     ):
         super().__init__("rospug_navigation_node")
 
-        self.mode = mode
-        self.rate_hz = float(rate_hz)
-        self.neural_hz = float(neural_hz)
-        self.lidar_yaw_offset_rad = math.radians(float(lidar_yaw_offset_deg))
-        self.front_stop_dist = float(front_stop_dist)
-        self.max_avoid_turn_rad = math.radians(float(max_avoid_turn_deg))
-        self.allow_crab = allow_crab
-        self.teleop_safety = teleop_safety
-        self.quiet = quiet
+        self.declare_parameter("mode", str(mode))
+        self.declare_parameter("policy_dir", str(policy_dir) if policy_dir is not None else "")
+        self.declare_parameter("backend", str(backend))
+        self.declare_parameter("rate_hz", float(rate_hz))
+        self.declare_parameter("neural_hz", float(neural_hz))
+        self.declare_parameter("lidar_yaw_offset_deg", float(lidar_yaw_offset_deg))
+        self.declare_parameter("front_stop_dist", float(front_stop_dist))
+        self.declare_parameter("max_avoid_turn_deg", float(max_avoid_turn_deg))
+        self.declare_parameter("allow_crab", bool(allow_crab))
+        self.declare_parameter("teleop_safety", bool(teleop_safety))
+        self.declare_parameter("enable_log", bool(enable_log))
+        self.declare_parameter("log_dir", str(log_dir) if log_dir is not None else "")
+        self.declare_parameter("quiet", bool(quiet))
+
+        self.mode = str(self.get_parameter("mode").value)
+        policy_dir_param = str(self.get_parameter("policy_dir").value).strip()
+        resolved_policy_dir = Path(policy_dir_param) if policy_dir_param else DEFAULT_NAV_POLICY_DIR
+        if self.mode == "neural" and not resolved_policy_dir.is_dir():
+            raise FileNotFoundError(f"Navigation policy directory not found: {resolved_policy_dir}")
+        resolved_backend = str(self.get_parameter("backend").value)
+
+        self.rate_hz = float(self.get_parameter("rate_hz").value)
+        self.neural_hz = float(self.get_parameter("neural_hz").value)
+        self.lidar_yaw_offset_rad = math.radians(float(self.get_parameter("lidar_yaw_offset_deg").value))
+        self.front_stop_dist = float(self.get_parameter("front_stop_dist").value)
+        self.max_avoid_turn_rad = math.radians(float(self.get_parameter("max_avoid_turn_deg").value))
+        self.allow_crab = bool(self.get_parameter("allow_crab").value)
+        self.teleop_safety = bool(self.get_parameter("teleop_safety").value)
+        self.quiet = bool(self.get_parameter("quiet").value)
 
         # Load Stage 2B config parity from env.yaml
-        nav_cfg = self._load_nav_yaml(policy_dir / "env.yaml")
+        nav_cfg = self._load_nav_yaml(resolved_policy_dir / "env.yaml")
         self.min_cruise_vx = float(nav_cfg.get("min_cruise_vx", 0.12))
         self.max_vx = float(nav_cfg.get("max_cmd_vx", 0.22))
-        self.max_vy = float(nav_cfg.get("max_cmd_vy", 0.06)) if allow_crab else 0.0
+        self.max_vy = float(nav_cfg.get("max_cmd_vy", 0.06)) if self.allow_crab else 0.0
         self.max_wz = float(nav_cfg.get("max_cmd_wz", 0.35))
         self.cmd_ema_alpha = float(nav_cfg.get("cmd_ema_alpha", 0.65))
         self.lidar_max_dist = float(nav_cfg.get("lidar_max_dist", 2.5))
@@ -214,9 +236,9 @@ class RospugNavigationNode(Node):
         backend_desc = "none"
         if self.mode == "neural":
             self.predict_fn, backend_desc = load_policy_runner(
-                pt_path=policy_dir / "highlevel_nav_policy.pt",
-                onnx_path=policy_dir / "highlevel_nav_policy.onnx",
-                backend=backend,
+                pt_path=resolved_policy_dir / "highlevel_nav_policy.pt",
+                onnx_path=resolved_policy_dir / "highlevel_nav_policy.onnx",
+                backend=resolved_backend,
             )
 
         # Sensor state
@@ -251,7 +273,15 @@ class RospugNavigationNode(Node):
         self._last_lidar_meta: dict = {}
         self._last_nav_meta: dict = {}
 
-        self.log_dir = log_dir
+        resolved_log_dir: Optional[Path] = None
+        if bool(self.get_parameter("enable_log").value):
+            log_dir_param = str(self.get_parameter("log_dir").value).strip()
+            if log_dir_param:
+                resolved_log_dir = Path(log_dir_param)
+            else:
+                ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+                resolved_log_dir = LOGS_DIR / f"nav_{self.mode}_{ts}"
+        self.log_dir = resolved_log_dir
         self._log_fp = None
         self._log_path: Optional[Path] = None
         self._d_front_hist: list[float] = []
@@ -801,7 +831,7 @@ class RospugNavigationNode(Node):
             pass
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="ROSpug Stage 2B Navigation & Avoidance Node")
     parser.add_argument(
         "--mode",
@@ -812,7 +842,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--policy-dir",
         type=Path,
-        default=DEFAULT_NAV_POLICY_DIR,
+        default=None,
         help="Directory containing highlevel_nav_policy.pt/.onnx and env.yaml",
     )
     parser.add_argument(
@@ -852,48 +882,45 @@ def parse_args() -> argparse.Namespace:
         help="Enable <0.22m collision reflex override even in teleop mode",
     )
     parser.add_argument("--log-dir", type=Path, default=None, help="Directory for nav_debug.jsonl/summary.json")
-    parser.add_argument("--no-log", action="store_true", help="Disable JSON debug logging")
+    parser.add_argument("--log", action="store_true", help="Enable JSONL/JSON debug telemetry logging")
+    parser.add_argument("--no-log", action="store_true", help="Disable JSON debug logging (default)")
     parser.add_argument("--quiet", action="store_true", help="Suppress periodic telemetry info logs")
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def main() -> int:
-    args = parse_args()
-    if args.mode == "neural" and not args.policy_dir.is_dir():
-        print(f"[ERROR] Navigation policy directory not found: {args.policy_dir}", file=sys.stderr)
-        return 1
+    cli_args = remove_ros_args(args=sys.argv)[1:]
+    args = parse_args(cli_args)
 
-    log_dir = None
-    if not args.no_log:
-        if args.log_dir is not None:
-            log_dir = args.log_dir
-        else:
-            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-            log_dir = LOGS_DIR / f"nav_{args.mode}_{ts}"
-
-    rclpy.init()
-    node = RospugNavigationNode(
-        mode=args.mode,
-        policy_dir=args.policy_dir,
-        backend=args.backend,
-        rate_hz=args.rate_hz,
-        neural_hz=args.neural_hz,
-        lidar_yaw_offset_deg=args.lidar_yaw_offset_deg,
-        front_stop_dist=args.front_stop_dist,
-        max_avoid_turn_deg=args.max_avoid_turn_deg,
-        allow_crab=args.allow_crab,
-        teleop_safety=args.teleop_safety,
-        log_dir=log_dir,
-        quiet=args.quiet,
-    )
+    rclpy.init(args=sys.argv)
+    node: Optional[RospugNavigationNode] = None
     try:
+        node = RospugNavigationNode(
+            mode=args.mode,
+            policy_dir=args.policy_dir,
+            backend=args.backend,
+            rate_hz=args.rate_hz,
+            neural_hz=args.neural_hz,
+            lidar_yaw_offset_deg=args.lidar_yaw_offset_deg,
+            front_stop_dist=args.front_stop_dist,
+            max_avoid_turn_deg=args.max_avoid_turn_deg,
+            allow_crab=args.allow_crab,
+            teleop_safety=args.teleop_safety,
+            enable_log=(args.log or args.log_dir is not None) and not args.no_log,
+            log_dir=args.log_dir,
+            quiet=args.quiet,
+        )
         rclpy.spin(node)
     except KeyboardInterrupt:
         pass
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
     finally:
-        node.stop_robot()
-        node.close_logs()
-        node.destroy_node()
+        if node is not None:
+            node.stop_robot()
+            node.close_logs()
+            node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
     return 0

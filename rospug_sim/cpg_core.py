@@ -22,10 +22,33 @@ import yaml
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = PACKAGE_DIR.parent
-DEPLOYMENT_DIR = REPO_ROOT
-POLICIES_DIR = REPO_ROOT / "policies"
-CONFIG_DIR = REPO_ROOT / "config"
-LOGS_DIR = REPO_ROOT / "logs"
+
+
+def _resolve_share_dir() -> Path:
+    if (REPO_ROOT / "policies").is_dir() and (REPO_ROOT / "config").is_dir():
+        return REPO_ROOT
+    try:
+        from ament_index_python.packages import get_package_share_directory
+
+        share = Path(get_package_share_directory("rospug_sim"))
+        if (share / "policies").is_dir():
+            return share
+    except Exception:
+        pass
+    return REPO_ROOT
+
+
+def _resolve_logs_dir() -> Path:
+    if (REPO_ROOT / "policies").is_dir():
+        return REPO_ROOT / "logs"
+    return Path.home() / ".ros" / "rospug_sim" / "logs"
+
+
+PACKAGE_SHARE_DIR = _resolve_share_dir()
+DEPLOYMENT_DIR = PACKAGE_SHARE_DIR
+POLICIES_DIR = PACKAGE_SHARE_DIR / "policies"
+CONFIG_DIR = PACKAGE_SHARE_DIR / "config"
+LOGS_DIR = _resolve_logs_dir()
 
 # Leg and joint ordering (exact Isaac Lab USD joint ordering)
 LEG_ORDER = ["lf", "lb", "rf", "rb"]

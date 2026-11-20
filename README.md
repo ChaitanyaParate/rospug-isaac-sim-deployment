@@ -46,20 +46,33 @@ Isaac Sim (120 Hz PhysX, scenes/warehouse_ros_pug.usd)
 ```text
 rospug_sim_deployment/
 ├── README.md
+├── LICENSE
 ├── .gitignore
+├── package.xml                       # ROS 2 ament_python package manifest (rospug_sim)
+├── setup.py                          # ROS 2 entry points & data_files installation
+├── setup.cfg
 ├── requirements.txt
-├── deploy_rospug_sim.py              # Unified launcher & session telemetry coordinator
+├── deploy_rospug_sim.py              # Standalone unified launcher & session telemetry coordinator
+├── resource/
+│   └── rospug_sim
+├── launch/
+│   └── rospug_sim.launch.py          # Standard ROS 2 launch file with YAML parameter overrides
 ├── rospug_sim/                       # ROS 2 Python deployment package
 │   ├── __init__.py
 │   ├── cpg_core.py                   # Hopf CPG, observer, PMTG decoder, math, policy loader
 │   ├── locomotion_node.py            # Stage 1 CPG-RL node (20 Hz policy / 120 Hz substeps)
 │   ├── navigation_node.py            # Stage 2B neural avoidance, classical fallback, & teleop
 │   └── visualize_lidar_rays.py       # 200° LaserScan filter, hit-ray markers, & RViz2 launcher
-├── config/                           # ROS 2 filter & RViz2 configs
+├── config/                           # ROS 2 parameters, LiDAR filter, & RViz2 configs
+│   ├── rospug_params.yaml
 │   ├── scan_200.yaml
 │   └── scan_200.rviz
-├── scenes/                           # Isaac Sim USD environment
-│   └── warehouse_ros_pug.usd
+├── scenes/                           # Isaac Sim USD environment & local assets
+│   ├── warehouse_ros_pug.usd
+│   └── assets/
+│       └── pug_v5_ros.usd            # Portable relative robot USD reference (./assets/pug_v5_ros.usd)
+├── scripts/
+│   └── usd_asset_audit.py            # USD portability auditor & optional offline S3 localizer
 ├── policies/                         # Trained TorchScript / ONNX checkpoints & env.yaml
 │   ├── actuator_net.pt
 │   ├── stage1_scratch_omni/
@@ -72,13 +85,15 @@ rospug_sim_deployment/
 
 | Path | Description |
 | :--- | :--- |
-| [deploy_rospug_sim.py](deploy_rospug_sim.py) | Unified launcher starting LiDAR visualization, locomotion, navigation, and session logging |
+| [package.xml](package.xml), [setup.py](setup.py), [launch/rospug_sim.launch.py](launch/rospug_sim.launch.py) | Standard ROS 2 `ament_python` (`rospug_sim`) workspace package and launch orchestration |
+| [deploy_rospug_sim.py](deploy_rospug_sim.py) | Standalone unified launcher starting LiDAR visualization, locomotion, navigation, and session logging |
 | [rospug_sim/locomotion_node.py](rospug_sim/locomotion_node.py) | Stage 1 CPG-RL locomotion ROS 2 node (`20 Hz` policy / `120 Hz` CPG substeps) |
 | [rospug_sim/navigation_node.py](rospug_sim/navigation_node.py) | Stage 2B neural avoidance (`4 Hz`/`10 Hz`), classical reactive fallback, and keyboard teleop |
 | [rospug_sim/cpg_core.py](rospug_sim/cpg_core.py) | Shared `HopfCPGTrot`, `SoftwareActuatorObserver`, PMTG decoder, quaternion/IMU math, and policy loader |
 | [rospug_sim/visualize_lidar_rays.py](rospug_sim/visualize_lidar_rays.py) | 200° `LaserScan` filter, `/scan_200/rays` marker publisher, and RViz2 launcher |
-| [config/](config) | `laser_filters` angular bounds (`scan_200.yaml`) and RViz2 display config (`scan_200.rviz`) |
-| [scenes/warehouse_ros_pug.usd](scenes/warehouse_ros_pug.usd) | Isaac Sim 6.0 warehouse scene with ROSpug, RTX RPLIDAR S2E, IMU, and ROS 2 OmniGraphs |
+| [config/](config) | ROS 2 parameter defaults ([rospug_params.yaml](config/rospug_params.yaml)), `laser_filters` bounds ([scan_200.yaml](config/scan_200.yaml)), and RViz2 config ([scan_200.rviz](config/scan_200.rviz)) |
+| [scenes/warehouse_ros_pug.usd](scenes/warehouse_ros_pug.usd) | Isaac Sim 6.0 warehouse scene referencing [scenes/assets/pug_v5_ros.usd](scenes/assets/pug_v5_ros.usd) via `./assets/pug_v5_ros.usd` |
+| [scripts/usd_asset_audit.py](scripts/usd_asset_audit.py) | Verifies zero broken/personal USD references and optionally localizes cloud S3 assets offline |
 | [policies/](policies) | Local checkpoints: `stage1_scratch_omni/`, `stage1_rear_swing/`, `stage2b_nav/`, and `actuator_net.pt` |
 | [media/](media) | Full real-time 720p simulation recording (`rospug_sim_locomotion.mp4`, `1:55`) |
 
@@ -120,10 +135,49 @@ rospug_sim_deployment/
 
 ---
 
+## USD Asset Portability & Audit
+
+[scenes/warehouse_ros_pug.usd](scenes/warehouse_ros_pug.usd) references the robot asset via a portable relative path (`./assets/pug_v5_ros.usd` -> [scenes/assets/pug_v5_ros.usd](scenes/assets/pug_v5_ros.usd)), while warehouse textures, MDL shaders, and the Slamtec `RPLIDAR_S2E` model stream from NVIDIA's public Isaac Sim 6.0 cloud bucket (`~528 MB`).
+
+To audit USD references (and verify zero local or missing paths) using Isaac Sim's OpenUSD Python:
+
+```bash
+~/isaacsim/env_isaaclab/bin/python scripts/usd_asset_audit.py --audit --check-urls
+```
+
+For air-gapped or offline machines, download all cloud S3 dependencies under `scenes/assets/nvidia_6_0/` (gitignored) and rewrite links to local relative paths:
+
+```bash
+~/isaacsim/env_isaaclab/bin/python scripts/usd_asset_audit.py --localize-cloud --audit
+```
+
+---
+
 ## Quick Start
 
 1. Open [scenes/warehouse_ros_pug.usd](scenes/warehouse_ros_pug.usd) in **Isaac Sim** and press **Play** (wait until `/imu`, `/joint_states`, and `/scan_rplidar` are publishing).
-2. In a terminal, source ROS 2 Jazzy and launch the full stack from the repository root:
+
+### Option A: Standard ROS 2 Package (`colcon build` + `ros2 launch`)
+
+```bash
+source /opt/ros/jazzy/setup.bash
+colcon build --packages-select rospug_sim
+source install/setup.bash
+
+# Launch full stack using config/rospug_params.yaml defaults
+ros2 launch rospug_sim rospug_sim.launch.py
+
+# Override with custom YAML parameter file or launch arguments
+ros2 launch rospug_sim rospug_sim.launch.py params_file:=/path/to/custom_params.yaml
+ros2 launch rospug_sim rospug_sim.launch.py mode:=classical rviz:=false
+ros2 launch rospug_sim rospug_sim.launch.py profile:=rear_swing allow_crab:=true
+
+# Interactive teleop (run locomotion + LiDAR via launch, then teleop in a foreground TTY)
+ros2 launch rospug_sim rospug_sim.launch.py enable_nav:=false
+ros2 run rospug_sim navigation_node --ros-args -p mode:=teleop
+```
+
+### Option B: Standalone Launcher (`deploy_rospug_sim.py`)
 
 ```bash
 source /opt/ros/jazzy/setup.bash
@@ -197,7 +251,7 @@ All ROS 2 topics use `RELIABLE` + `VOLATILE` QoS; `sim_lidar` is the fixed frame
 
 ## Debug Telemetry Logs
 
-Unless `--no-log` is passed, `deploy_rospug_sim.py` writes each run to `logs/session_<YYYYMMDD_HHMMSS>_<mode>/`:
+JSONL/JSON debug logging is **disabled by default**. To enable telemetry recording under `logs/session_<YYYYMMDD_HHMMSS>_<mode>/`, pass `enable_log:=true` (`ros2 launch`) or `--log` (`deploy_rospug_sim.py`):
 
 - `session_meta.json`: Launch mode, profile, PMTG scales, and navigation thresholds.
 - `locomotion_debug.jsonl`: 20 Hz records containing wall/sim timestamps, `cmd_vel`, IMU orientation/gravity/roll/pitch/gyro, CPG `sin`/`cos`, raw 16D policy actions, inference latency, and per-joint `target_pos`, `actual_pos`, `actual_vel`, `actual_eff`, `pos_err`, and observer state.

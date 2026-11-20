@@ -24,6 +24,7 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.utilities import remove_ros_args
 from geometry_msgs.msg import Twist
 from sensor_msgs.msg import Imu, JointState
 import torch
@@ -58,7 +59,8 @@ class RospugLocomotionNode(Node):
 
     def __init__(
         self,
-        policy_dir: Path,
+        policy_dir: Optional[Path] = None,
+        profile: str = "scratch_omni",
         backend: str = "auto",
         actuation_mode: str = "position",
         cmd_timeout_s: float = 1.0,
@@ -68,30 +70,59 @@ class RospugLocomotionNode(Node):
         calf_scale: float = 1.0,
         roll_damping_gain: float = 0.0,
         roll_comp_gain: Optional[float] = None,
+        enable_log: bool = False,
         log_dir: Optional[Path] = None,
         quiet: bool = False,
     ):
         super().__init__("rospug_locomotion_node")
 
-        self.policy_name = policy_dir.name
-        self.rate_hz = float(rate_hz)
+        self.declare_parameter("profile", str(profile))
+        self.declare_parameter("policy_dir", str(policy_dir) if policy_dir is not None else "")
+        self.declare_parameter("backend", str(backend))
+        self.declare_parameter("actuation_mode", str(actuation_mode))
+        self.declare_parameter("cmd_timeout", float(cmd_timeout_s))
+        self.declare_parameter("init_cmd", [float(x) for x in init_cmd])
+        self.declare_parameter("rate_hz", float(rate_hz))
+        self.declare_parameter("hip_res_scale", float(hip_res_scale))
+        self.declare_parameter("calf_scale", float(calf_scale))
+        self.declare_parameter("roll_damping_gain", float(roll_damping_gain))
+        self.declare_parameter("roll_comp_gain", -1.0 if roll_comp_gain is None else float(roll_comp_gain))
+        self.declare_parameter("enable_log", bool(enable_log))
+        self.declare_parameter("log_dir", str(log_dir) if log_dir is not None else "")
+        self.declare_parameter("quiet", bool(quiet))
+
+        resolved_profile = str(self.get_parameter("profile").value)
+        policy_dir_param = str(self.get_parameter("policy_dir").value).strip()
+        if policy_dir_param:
+            resolved_policy_dir = Path(policy_dir_param)
+        else:
+            if resolved_profile not in PROFILE_DIRS:
+                raise ValueError(f"Unknown Stage 1 profile '{resolved_profile}'. Choices: {sorted(PROFILE_DIRS)}")
+            resolved_policy_dir = PROFILE_DIRS[resolved_profile]
+        if not resolved_policy_dir.is_dir():
+            raise FileNotFoundError(f"Policy directory not found: {resolved_policy_dir}")
+
+        resolved_backend = str(self.get_parameter("backend").value)
+        self.policy_name = resolved_policy_dir.name
+        self.rate_hz = float(self.get_parameter("rate_hz").value)
         self.dt_ctrl = 1.0 / self.rate_hz
-        self.actuation_mode = actuation_mode
-        self.cmd_timeout_s = float(cmd_timeout_s)
-        self.hip_res_scale = float(hip_res_scale)
-        self.calf_scale = float(calf_scale)
-        self.roll_damping_gain = float(roll_damping_gain)
-        self.quiet = quiet
+        self.actuation_mode = str(self.get_parameter("actuation_mode").value)
+        self.cmd_timeout_s = float(self.get_parameter("cmd_timeout").value)
+        self.hip_res_scale = float(self.get_parameter("hip_res_scale").value)
+        self.calf_scale = float(self.get_parameter("calf_scale").value)
+        self.roll_damping_gain = float(self.get_parameter("roll_damping_gain").value)
+        self.quiet = bool(self.get_parameter("quiet").value)
 
-        env_yaml = policy_dir / "env.yaml"
+        env_yaml = resolved_policy_dir / "env.yaml"
         self.cfg: Stage1Config = load_stage1_config_from_yaml(env_yaml)
-        if roll_comp_gain is not None:
-            self.cfg.pmtg_roll_comp_gain = float(roll_comp_gain)
+        rcg_param = float(self.get_parameter("roll_comp_gain").value)
+        if rcg_param >= 0.0:
+            self.cfg.pmtg_roll_comp_gain = rcg_param
 
-        pt_path = policy_dir / "policy.pt"
-        onnx_path = policy_dir / "policy.onnx"
+        pt_path = resolved_policy_dir / "policy.pt"
+        onnx_path = resolved_policy_dir / "policy.onnx"
         self.predict_fn, backend_desc = load_policy_runner(
-            pt_path=pt_path, onnx_path=onnx_path, backend=backend
+            pt_path=pt_path, onnx_path=onnx_path, backend=resolved_backend
         )
 
         self.actuator_net = None
@@ -126,12 +157,23 @@ class RospugLocomotionNode(Node):
         self.joint_vel_act = np.zeros(12, dtype=np.float32)
         self.joint_eff_act = np.zeros(12, dtype=np.float32)
 
-        self.cmd_vel = np.array(init_cmd, dtype=np.float32)
+        init_cmd_val = list(self.get_parameter("init_cmd").value)
+        if len(init_cmd_val) != 3:
+            init_cmd_val = [0.0, 0.0, 0.0]
+        self.cmd_vel = np.array(init_cmd_val, dtype=np.float32)
         self.last_cmd_rx_time: Optional[float] = None
         self.step_count = 0
 
         # JSONL telemetry logger
-        self.log_dir = log_dir
+        resolved_log_dir: Optional[Path] = None
+        if bool(self.get_parameter("enable_log").value):
+            log_dir_param = str(self.get_parameter("log_dir").value).strip()
+            if log_dir_param:
+                resolved_log_dir = Path(log_dir_param)
+            else:
+                ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+                resolved_log_dir = LOGS_DIR / f"locomotion_{ts}"
+        self.log_dir = resolved_log_dir
         self._log_fp = None
         self._log_path: Optional[Path] = None
         self._roll_hist: list[float] = []
@@ -158,7 +200,7 @@ class RospugLocomotionNode(Node):
 
         self.get_logger().info(
             f"Locomotion node started @ {self.rate_hz:.1f} Hz policy / 120 Hz CPG substeps | "
-            f"policy={policy_dir.name} [{backend_desc}] | actuation={self.actuation_mode} | "
+            f"policy={resolved_policy_dir.name} [{backend_desc}] | actuation={self.actuation_mode} | "
             f"observer={self.cfg.observer_type} | "
             f"calf_max=(F:{self.cfg.pmtg_calf_amp_max_front:.2f}, R:{self.cfg.pmtg_calf_amp_max_rear:.2f})"
         )
@@ -433,7 +475,7 @@ class RospugLocomotionNode(Node):
             pass
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="ROSpug Stage 1 CPG-RL Locomotion ROS 2 Node (20 Hz)")
     parser.add_argument(
         "--profile",
@@ -479,49 +521,46 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--roll-damping-gain", type=float, default=0.0, help="Roll-rate damping on hip abduction (default: 0.0)")
     parser.add_argument("--roll-comp-gain", type=float, default=None, help="Override pmtg_roll_comp_gain (default: env.yaml 0.35)")
     parser.add_argument("--log-dir", type=Path, default=None, help="Directory for locomotion_debug.jsonl/summary.json")
-    parser.add_argument("--no-log", action="store_true", help="Disable JSON debug logging")
+    parser.add_argument("--log", action="store_true", help="Enable JSONL/JSON debug telemetry logging")
+    parser.add_argument("--no-log", action="store_true", help="Disable JSON debug logging (default)")
     parser.add_argument("--quiet", action="store_true", help="Suppress 1 Hz periodic info logs")
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def main() -> int:
-    args = parse_args()
-    policy_dir = args.policy_dir if args.policy_dir is not None else PROFILE_DIRS[args.profile]
-    if not policy_dir.is_dir():
-        print(f"[ERROR] Policy directory not found: {policy_dir}", file=sys.stderr)
-        return 1
+    cli_args = remove_ros_args(args=sys.argv)[1:]
+    args = parse_args(cli_args)
 
-    log_dir = None
-    if not args.no_log:
-        if args.log_dir is not None:
-            log_dir = args.log_dir
-        else:
-            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-            log_dir = LOGS_DIR / f"locomotion_{ts}"
-
-    rclpy.init()
-    node = RospugLocomotionNode(
-        policy_dir=policy_dir,
-        backend=args.backend,
-        actuation_mode=args.actuation_mode,
-        cmd_timeout_s=args.cmd_timeout,
-        init_cmd=tuple(args.init_cmd),
-        rate_hz=args.rate_hz,
-        hip_res_scale=args.hip_res_scale,
-        calf_scale=args.calf_scale,
-        roll_damping_gain=args.roll_damping_gain,
-        roll_comp_gain=args.roll_comp_gain,
-        log_dir=log_dir,
-        quiet=args.quiet,
-    )
+    rclpy.init(args=sys.argv)
+    node: Optional[RospugLocomotionNode] = None
     try:
+        node = RospugLocomotionNode(
+            policy_dir=args.policy_dir,
+            profile=args.profile,
+            backend=args.backend,
+            actuation_mode=args.actuation_mode,
+            cmd_timeout_s=args.cmd_timeout,
+            init_cmd=tuple(args.init_cmd),
+            rate_hz=args.rate_hz,
+            hip_res_scale=args.hip_res_scale,
+            calf_scale=args.calf_scale,
+            roll_damping_gain=args.roll_damping_gain,
+            roll_comp_gain=args.roll_comp_gain,
+            enable_log=(args.log or args.log_dir is not None) and not args.no_log,
+            log_dir=args.log_dir,
+            quiet=args.quiet,
+        )
         rclpy.spin(node)
     except KeyboardInterrupt:
         pass
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
     finally:
-        node.send_neutral_stand()
-        node.close_logs()
-        node.destroy_node()
+        if node is not None:
+            node.send_neutral_stand()
+            node.close_logs()
+            node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
     return 0
