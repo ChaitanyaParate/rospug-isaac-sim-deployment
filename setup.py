@@ -9,6 +9,14 @@ data_files = [
     (f"share/{package_name}", ["package.xml"]),
     (f"share/{package_name}/launch", glob("launch/*.launch.py")),
     (f"share/{package_name}/config", glob("config/*.yaml") + glob("config/*.rviz")),
+    (
+        f"share/{package_name}/maps",
+        glob("maps/*.yaml")
+        + glob("maps/*.pgm")
+        + glob("maps/*.png")
+        + glob("maps/*.posegraph")
+        + glob("maps/*.data"),
+    ),
 ]
 
 for dirpath, _, filenames in os.walk("policies"):

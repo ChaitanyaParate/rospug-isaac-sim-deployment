@@ -83,6 +83,18 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /scan_200/nav_hud
       Queue Size: 10
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: Goal & Waypoints
+      Namespaces:
+        rospug_goal_markers: true
+      Topic:
+        Depth: 10
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /scan_200/goal_markers
+      Queue Size: 10
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48

@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime
 import json
+import math
 from pathlib import Path
 import sys
 import time
@@ -70,6 +71,7 @@ class RospugLocomotionNode(Node):
         calf_scale: float = 1.0,
         roll_damping_gain: float = 0.0,
         roll_comp_gain: Optional[float] = None,
+        stand_when_idle: bool = True,
         enable_log: bool = False,
         log_dir: Optional[Path] = None,
         quiet: bool = False,
@@ -87,6 +89,7 @@ class RospugLocomotionNode(Node):
         self.declare_parameter("calf_scale", float(calf_scale))
         self.declare_parameter("roll_damping_gain", float(roll_damping_gain))
         self.declare_parameter("roll_comp_gain", -1.0 if roll_comp_gain is None else float(roll_comp_gain))
+        self.declare_parameter("stand_when_idle", bool(stand_when_idle))
         self.declare_parameter("enable_log", bool(enable_log))
         self.declare_parameter("log_dir", str(log_dir) if log_dir is not None else "")
         self.declare_parameter("quiet", bool(quiet))
@@ -111,6 +114,7 @@ class RospugLocomotionNode(Node):
         self.hip_res_scale = float(self.get_parameter("hip_res_scale").value)
         self.calf_scale = float(self.get_parameter("calf_scale").value)
         self.roll_damping_gain = float(self.get_parameter("roll_damping_gain").value)
+        self.stand_when_idle = bool(self.get_parameter("stand_when_idle").value)
         self.quiet = bool(self.get_parameter("quiet").value)
 
         env_yaml = resolved_policy_dir / "env.yaml"
@@ -137,6 +141,8 @@ class RospugLocomotionNode(Node):
         self.observer = SoftwareActuatorObserver(self.cfg, dt_ctrl=self.dt_ctrl)
         self.previous_actions = np.zeros(16, dtype=np.float32)
         self._current_raw_actions = np.zeros(16, dtype=np.float32)
+        self._last_target_pos: Optional[np.ndarray] = None
+        self._in_stand_mode: bool = False
         self._substeps_in_window = 0
         self._decimation = 6
 
@@ -294,6 +300,14 @@ class RospugLocomotionNode(Node):
         self._current_raw_actions = raw_actions
         return raw_actions, cpg_sin, cpg_cos, infer_ms
 
+    def _is_idle_cmd(self) -> bool:
+        return (
+            self.stand_when_idle
+            and abs(float(self.cmd_vel[0])) < 0.01
+            and abs(float(self.cmd_vel[1])) < 0.01
+            and abs(float(self.cmd_vel[2])) < 0.02
+        )
+
     def _record_step_telemetry(
         self,
         target_pos: np.ndarray,
@@ -302,6 +316,7 @@ class RospugLocomotionNode(Node):
         raw_actions: np.ndarray,
         infer_ms: float,
         dt_sim: float,
+        is_stand: bool = False,
     ) -> None:
         self.step_count += 1
         roll_deg = float(np.degrees(self.imu_roll))
@@ -320,6 +335,7 @@ class RospugLocomotionNode(Node):
                 "step": self.step_count,
                 "policy": self.policy_name,
                 "actuation_mode": self.actuation_mode,
+                "stand_mode": bool(is_stand),
                 "cmd_vel": [round(float(x), 4) for x in self.cmd_vel],
                 "imu": {
                     "orientation_xyzw": [round(x, 5) for x in self.imu_quat_xyzw],
@@ -352,11 +368,18 @@ class RospugLocomotionNode(Node):
                 self._log_fp.flush()
 
         if not self.quiet and self.step_count % 20 == 0:
-            self.get_logger().info(
-                f"[LL] cmd=({self.cmd_vel[0]:+.2f},{self.cmd_vel[1]:+.2f},{self.cmd_vel[2]:+.2f}) | "
-                f"rp=({roll_deg:+.1f},{pitch_deg:+.1f})deg | wz={self.imu_ang_vel[2]:+.2f} | "
-                f"jerr_rms={pos_err_rms:.3f}rad | infer={infer_ms:.2f}ms"
-            )
+            if is_stand:
+                self.get_logger().info(
+                    f"[LL:STAND] cmd=({self.cmd_vel[0]:+.2f},{self.cmd_vel[1]:+.2f},{self.cmd_vel[2]:+.2f}) | "
+                    f"rp=({roll_deg:+.1f},{pitch_deg:+.1f})deg | wz={self.imu_ang_vel[2]:+.2f} | "
+                    f"jerr_rms={pos_err_rms:.3f}rad"
+                )
+            else:
+                self.get_logger().info(
+                    f"[LL] cmd=({self.cmd_vel[0]:+.2f},{self.cmd_vel[1]:+.2f},{self.cmd_vel[2]:+.2f}) | "
+                    f"rp=({roll_deg:+.1f},{pitch_deg:+.1f})deg | wz={self.imu_ang_vel[2]:+.2f} | "
+                    f"jerr_rms={pos_err_rms:.3f}rad | infer={infer_ms:.2f}ms"
+                )
 
     def _process_imu_tick(self) -> None:
         # Handle Isaac Sim reset/restart cleanly
@@ -365,6 +388,8 @@ class RospugLocomotionNode(Node):
             self.observer.reset()
             self.previous_actions.fill(0.0)
             self._current_raw_actions.fill(0.0)
+            self._last_target_pos = None
+            self._in_stand_mode = False
             self._substeps_in_window = 0
             self._last_imu_sim_sec = None
 
@@ -384,34 +409,68 @@ class RospugLocomotionNode(Node):
                 self.cmd_vel.fill(0.0)
 
         target_pos: Optional[np.ndarray] = None
-        pending_log: Optional[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float]] = None
+        pending_log: Optional[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, bool]] = None
+        stand_target = np.zeros(12, dtype=np.float32)
+        dt_sub = 1.0 / 120.0
+        blend_alpha = 1.0 - math.exp(-dt_sub / 0.10)
 
         # Match Isaac Lab DirectRLEnv.step() decimation loop:
         # evaluate policy once every 6 physics substeps (20 Hz sim time), and advance
         # cpg.step(dt_ctrl) + SoftwareActuatorObserver on every physics substep.
         for _ in range(n_sub):
-            just_evaluated = False
-            if self._substeps_in_window == 0:
-                raw_actions, cpg_sin, cpg_cos, infer_ms = self._evaluate_policy()
-                just_evaluated = True
+            if self._is_idle_cmd():
+                if self._last_target_pos is None:
+                    target_pos = stand_target.copy()
+                else:
+                    target_pos = (
+                        (1.0 - blend_alpha) * self._last_target_pos + blend_alpha * stand_target
+                    ).astype(np.float32)
+                    if float(np.max(np.abs(target_pos))) < 1e-4:
+                        target_pos.fill(0.0)
+                self._last_target_pos = target_pos.copy()
+                self.cpg.reset()
+                self.previous_actions.fill(0.0)
+                self._current_raw_actions.fill(0.0)
+                self.observer.update(target_pos, dt=self.dt_ctrl)
+                self._in_stand_mode = True
+                if self._substeps_in_window == 0:
+                    cpg_sin, cpg_cos = self.cpg.get_thigh_phase_sin_cos()
+                    pending_log = (
+                        target_pos.copy(),
+                        cpg_sin,
+                        cpg_cos,
+                        np.zeros(16, dtype=np.float32),
+                        0.0,
+                        True,
+                    )
+            else:
+                if self._in_stand_mode:
+                    self._in_stand_mode = False
+                    self._substeps_in_window = 0
 
-            theta_trot = self.cpg.step(self.dt_ctrl)
-            target_pos = decode_pmtg_and_cpg(
-                raw_actions=self._current_raw_actions,
-                cmd_vel=self.cmd_vel,
-                roll=self.imu_roll,
-                theta_trot=theta_trot,
-                cfg=self.cfg,
-                roll_rate=float(self.imu_ang_vel[0]),
-                roll_damping_gain=self.roll_damping_gain,
-                hip_res_scale=self.hip_res_scale,
-                calf_scale=self.calf_scale,
-                apply_gpo_tanh=True,
-            )
-            self.observer.update(target_pos, dt=self.dt_ctrl)
+                just_evaluated = False
+                if self._substeps_in_window == 0:
+                    raw_actions, cpg_sin, cpg_cos, infer_ms = self._evaluate_policy()
+                    just_evaluated = True
 
-            if just_evaluated:
-                pending_log = (target_pos.copy(), cpg_sin, cpg_cos, raw_actions, infer_ms)
+                theta_trot = self.cpg.step(self.dt_ctrl)
+                target_pos = decode_pmtg_and_cpg(
+                    raw_actions=self._current_raw_actions,
+                    cmd_vel=self.cmd_vel,
+                    roll=self.imu_roll,
+                    theta_trot=theta_trot,
+                    cfg=self.cfg,
+                    roll_rate=float(self.imu_ang_vel[0]),
+                    roll_damping_gain=self.roll_damping_gain,
+                    hip_res_scale=self.hip_res_scale,
+                    calf_scale=self.calf_scale,
+                    apply_gpo_tanh=True,
+                )
+                self.observer.update(target_pos, dt=self.dt_ctrl)
+                self._last_target_pos = target_pos.copy()
+
+                if just_evaluated:
+                    pending_log = (target_pos.copy(), cpg_sin, cpg_cos, raw_actions, infer_ms, False)
 
             self._substeps_in_window += 1
             if self._substeps_in_window >= self._decimation:
@@ -420,8 +479,10 @@ class RospugLocomotionNode(Node):
         if target_pos is not None:
             self._publish_joint_targets(target_pos)
         if pending_log is not None:
-            tgt_log, cpg_sin, cpg_cos, raw_actions, infer_ms = pending_log
-            self._record_step_telemetry(tgt_log, cpg_sin, cpg_cos, raw_actions, infer_ms, dt_imu)
+            tgt_log, cpg_sin, cpg_cos, raw_actions, infer_ms, is_stand = pending_log
+            self._record_step_telemetry(
+                tgt_log, cpg_sin, cpg_cos, raw_actions, infer_ms, dt_imu, is_stand=is_stand
+            )
 
     def close_logs(self) -> None:
         if self._log_fp is not None:
@@ -520,6 +581,11 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument("--calf-scale", type=float, default=1.0, help="Scale on calf swing amplitude (default: 1.0)")
     parser.add_argument("--roll-damping-gain", type=float, default=0.0, help="Roll-rate damping on hip abduction (default: 0.0)")
     parser.add_argument("--roll-comp-gain", type=float, default=None, help="Override pmtg_roll_comp_gain (default: env.yaml 0.35)")
+    parser.add_argument(
+        "--no-stand-when-idle",
+        action="store_true",
+        help="Disable neutral standing hold when cmd_vel is zero (run CPG trot continuously)",
+    )
     parser.add_argument("--log-dir", type=Path, default=None, help="Directory for locomotion_debug.jsonl/summary.json")
     parser.add_argument("--log", action="store_true", help="Enable JSONL/JSON debug telemetry logging")
     parser.add_argument("--no-log", action="store_true", help="Disable JSON debug logging (default)")
@@ -546,6 +612,7 @@ def main() -> int:
             calf_scale=args.calf_scale,
             roll_damping_gain=args.roll_damping_gain,
             roll_comp_gain=args.roll_comp_gain,
+            stand_when_idle=not args.no_stand_when_idle,
             enable_log=(args.log or args.log_dir is not None) and not args.no_log,
             log_dir=args.log_dir,
             quiet=args.quiet,

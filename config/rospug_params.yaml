@@ -10,6 +10,7 @@ rospug_locomotion_node:
     actuation_mode: "position"       # "position" | "actuator_net"
     cmd_timeout: 1.0                 # Seconds without /cmd_vel before zeroing command (0 disables)
     init_cmd: [0.0, 0.0, 0.0]        # Initial [vx, vy, wz] before /cmd_vel arrives
+    stand_when_idle: true            # Hold neutral 0-rad standing pose when cmd_vel is zero (prevents idle trot drift)
     rate_hz: 20.0
     hip_res_scale: 1.0
     calf_scale: 1.0
@@ -31,6 +32,17 @@ rospug_navigation_node:
     max_avoid_turn_deg: 95.0
     allow_crab: false
     max_cmd_vy: 0.04                 # Lateral vy cap (m/s) when allow_crab is true
+    goal_tolerance_m: 0.35           # Stop / advance waypoint within this distance (m)
+    goal_yaw_kp: 0.90                # Proportional yaw gain toward active goal
+    wait_for_goal: false             # True = stand idle until /goal_pose or waypoint arrives
+    waypoints_file: ""               # Optional YAML path with frame_id, loop, waypoints: [[x, y], ...]
+    patrol_loop: false               # Repeat loaded/queued waypoints continuously
+    use_global_planner: true         # 2D A* global planner on /map + live dynamic LiDAR obstacle replanning
+    planner_robot_radius_m: 0.24     # Lethal inflation radius (m) around mapped & live obstacles
+    planner_cost_radius_m: 0.60      # Soft clearance cost radius (m) to keep paths centered in aisles
+    planner_lookahead_m: 0.75        # Pure-pursuit lookahead distance (m) along planned path
+    dynamic_obstacle_ttl_s: 20.0     # Persistence (s) of unmapped LiDAR obstacles while rerouting
+    replan_period_s: 1.0             # Periodic A* replan interval (s); blocked paths replan immediately
     teleop_safety: false
     enable_log: false
     log_dir: ""                      # Optional explicit log dir; empty uses launch session dir or logs/

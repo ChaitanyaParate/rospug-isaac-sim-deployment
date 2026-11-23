@@ -10,7 +10,7 @@ slam_toolbox:
     ceres_preconditioner: SCHUR_JACOBI
     ceres_trust_strategy: LEVENBERG_MARQUARDT
     ceres_dogleg_type: TRADITIONAL_DOGLEG
-    ceres_loss_function: None
+    ceres_loss_function: HuberLoss        # Robust loss prevents single-outlier loop closures from warping the graph
 
     # ROS frames, scan topic, and mode
     odom_frame: odom
@@ -35,24 +35,24 @@ slam_toolbox:
     stack_size_to_use: 40000000
     enable_interactive_mode: true
 
-    # Scan matching & keyframe spacing (tuned for ~0.20 m/s quadruped trot)
+    # Scan matching & keyframe spacing (tuned against smooth Isaac Sim odometry & repeating rack aisles)
     use_scan_matching: true
     use_scan_barycenter: true
-    minimum_travel_distance: 0.20         # Add pose-graph node every 20 cm
-    minimum_travel_heading: 0.25          # Add pose-graph node every ~14 deg turn
+    minimum_travel_distance: 0.30         # Add pose-graph node every 30 cm
+    minimum_travel_heading: 0.30          # Add pose-graph node every ~17 deg turn
     check_min_dist_and_heading_precisely: false
     scan_buffer_size: 10
     scan_buffer_maximum_scan_distance: 10.0
-    link_match_minimum_response_fine: 0.1
+    link_match_minimum_response_fine: 0.35
     link_scan_maximum_distance: 1.5
     loop_search_maximum_distance: 3.0
     do_loop_closing: true
-    loop_match_minimum_chain_size: 10
-    loop_match_maximum_variance_coarse: 3.0
-    loop_match_minimum_response_coarse: 0.35
-    loop_match_minimum_response_fine: 0.45
+    loop_match_minimum_chain_size: 10     # ~3.0 m chain (with 0.30 m spacing) before allowing loop closure
+    loop_match_maximum_variance_coarse: 2.0
+    loop_match_minimum_response_coarse: 0.45
+    loop_match_minimum_response_fine: 0.55
 
-    # Correlation search parameters
+    # Correlation search parameters (use standard 0.50m even-cell grid to satisfy OpenKarto bounds)
     correlation_search_space_dimension: 0.5
     correlation_search_space_resolution: 0.01
     correlation_search_space_smear_deviation: 0.1
@@ -62,15 +62,15 @@ slam_toolbox:
     loop_search_space_resolution: 0.05
     loop_search_space_smear_deviation: 0.03
 
-    # Scan matcher penalties
-    distance_variance_penalty: 0.5
-    angle_variance_penalty: 1.0
+    # Scan matcher penalties (stronger prior on odometry to prevent aisle sliding)
+    distance_variance_penalty: 2.0
+    angle_variance_penalty: 2.0
     fine_search_angle_offset: 0.00349
     coarse_search_angle_offset: 0.349
     coarse_angle_resolution: 0.0349
-    minimum_angle_penalty: 0.9
-    minimum_distance_penalty: 0.5
-    use_response_expansion: true
+    minimum_angle_penalty: 0.95
+    minimum_distance_penalty: 0.8
+    use_response_expansion: false
     min_pass_through: 2
     occupancy_threshold: 0.1
 

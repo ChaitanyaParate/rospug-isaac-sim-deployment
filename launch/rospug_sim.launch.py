@@ -6,6 +6,7 @@ Examples:
   ros2 launch rospug_sim rospug_sim.launch.py params_file:=/path/to/my_params.yaml
   ros2 launch rospug_sim rospug_sim.launch.py profile:=rear_swing allow_crab:=true
   ros2 launch rospug_sim rospug_sim.launch.py enable_slam:=true
+  ros2 launch rospug_sim rospug_sim.launch.py enable_localization:=true
 """
 
 from __future__ import annotations
@@ -28,23 +29,26 @@ def _as_bool(val: str) -> bool:
     return str(val).strip().lower() in ("1", "true", "yes", "on")
 
 
-def _tf_topic_has_publisher() -> bool:
-    for topic in ("/tf", "/tf_static"):
-        try:
-            res = subprocess.run(
-                ["ros2", "topic", "info", topic],
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=3,
-            )
-            for line in res.stdout.splitlines():
-                if line.strip().startswith("Publisher count:"):
-                    if int(line.split(":", 1)[1].strip()) > 0:
-                        return True
-        except Exception:
-            pass
+def _topic_has_publisher(topic: str) -> bool:
+    try:
+        res = subprocess.run(
+            ["ros2", "topic", "info", topic],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        for line in res.stdout.splitlines():
+            if line.strip().startswith("Publisher count:"):
+                if int(line.split(":", 1)[1].strip()) > 0:
+                    return True
+    except Exception:
+        pass
     return False
+
+
+def _tf_topic_has_publisher() -> bool:
+    return any(_topic_has_publisher(topic) for topic in ("/tf", "/tf_static"))
 
 
 def _default_session_log_dir(mode_label: str) -> str:
@@ -73,12 +77,28 @@ def _launch_setup(context, *args, **kwargs):
     enable_nav = _as_bool(LaunchConfiguration("enable_nav").perform(context))
     enable_slam = _as_bool(LaunchConfiguration("enable_slam").perform(context))
     slam_params_file = LaunchConfiguration("slam_params_file").perform(context).strip()
+    enable_localization = _as_bool(LaunchConfiguration("enable_localization").perform(context))
+    map_file = LaunchConfiguration("map").perform(context).strip()
+    amcl_params_file = LaunchConfiguration("amcl_params_file").perform(context).strip()
+    if enable_slam and enable_localization:
+        raise ValueError(
+            "enable_slam and enable_localization cannot both be true "
+            "(both publish /map and map -> odom TF)."
+        )
+    use_map_frame = enable_slam or enable_localization
     use_sim_time_str = LaunchConfiguration("use_sim_time").perform(context).strip() or "true"
     use_sim_time_bool = _as_bool(use_sim_time_str)
-    publish_lidar_tf = _as_bool(LaunchConfiguration("publish_lidar_tf").perform(context))
+    publish_lidar_tf_mode = LaunchConfiguration("publish_lidar_tf").perform(context).strip().lower()
+    if publish_lidar_tf_mode == "auto":
+        publish_lidar_tf = not _topic_has_publisher("/tf_static")
+    else:
+        publish_lidar_tf = _as_bool(publish_lidar_tf_mode)
     fallback_tf_mode = LaunchConfiguration("publish_fallback_tf").perform(context).strip().lower()
     enable_log_arg = LaunchConfiguration("enable_log").perform(context).strip()
     log_dir_arg = LaunchConfiguration("log_dir").perform(context).strip()
+    wait_for_goal_arg = LaunchConfiguration("wait_for_goal").perform(context).strip()
+    waypoints_file_arg = LaunchConfiguration("waypoints_file").perform(context).strip()
+    patrol_loop_arg = LaunchConfiguration("patrol_loop").perform(context).strip()
 
     ll_overrides: dict = {}
     hl_overrides: dict = {}
@@ -93,6 +113,12 @@ def _launch_setup(context, *args, **kwargs):
         hl_overrides["mode"] = mode_arg
     if allow_crab_arg:
         hl_overrides["allow_crab"] = _as_bool(allow_crab_arg)
+    if wait_for_goal_arg:
+        hl_overrides["wait_for_goal"] = _as_bool(wait_for_goal_arg)
+    if waypoints_file_arg:
+        hl_overrides["waypoints_file"] = waypoints_file_arg
+    if patrol_loop_arg:
+        hl_overrides["patrol_loop"] = _as_bool(patrol_loop_arg)
     yaml_ll_log = False
     yaml_hl_log = False
     try:
@@ -126,7 +152,7 @@ def _launch_setup(context, *args, **kwargs):
 
     actions = []
 
-    # 1. LiDAR filter + ray marker viewer + TFs + optional slam_toolbox + RViz2
+    # 1. LiDAR filter + ray marker viewer + TFs + optional SLAM/localization + RViz2
     if enable_vis:
         scan_yaml = str(pkg_share / "config" / "scan_200.yaml")
 
@@ -150,9 +176,9 @@ def _launch_setup(context, *args, **kwargs):
             )
         )
 
-        # Fallback world -> base_link only when SLAM is disabled and no external /tf exists
+        # Fallback world -> base_link only when SLAM/localization are disabled and no external /tf exists
         add_world_base_tf = False
-        if not enable_slam:
+        if not use_map_frame:
             if fallback_tf_mode == "true":
                 add_world_base_tf = True
             elif fallback_tf_mode == "auto":
@@ -172,8 +198,8 @@ def _launch_setup(context, *args, **kwargs):
                 )
             )
 
-    if publish_lidar_tf and (enable_vis or enable_slam):
-        lidar_tf_params = [{"use_sim_time": use_sim_time_bool}] if enable_slam else []
+    if publish_lidar_tf and (enable_vis or use_map_frame):
+        lidar_tf_params = [{"use_sim_time": use_sim_time_bool}] if use_map_frame else []
         actions.append(
             Node(
                 package="tf2_ros",
@@ -202,9 +228,30 @@ def _launch_setup(context, *args, **kwargs):
             )
         )
 
-    if enable_rviz and (enable_vis or enable_slam):
-        rviz_cfg = str(pkg_share / "config" / ("slam_2d.rviz" if enable_slam else "scan_200.rviz"))
-        rviz_params = [{"use_sim_time": use_sim_time_bool}] if enable_slam else []
+    if enable_localization:
+        actions.append(
+            IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(
+                    str(pkg_share / "launch" / "localization.launch.py")
+                ),
+                launch_arguments={
+                    "map": map_file,
+                    "amcl_params_file": amcl_params_file,
+                    "use_sim_time": use_sim_time_str,
+                    "rviz": "false",
+                    "publish_lidar_tf": "false",
+                }.items(),
+            )
+        )
+
+    if enable_rviz and (enable_vis or use_map_frame):
+        if enable_slam:
+            rviz_cfg = str(pkg_share / "config" / "slam_2d.rviz")
+        elif enable_localization:
+            rviz_cfg = str(pkg_share / "config" / "localization_2d.rviz")
+        else:
+            rviz_cfg = str(pkg_share / "config" / "scan_200.rviz")
+        rviz_params = [{"use_sim_time": use_sim_time_bool}] if use_map_frame else []
         actions.append(
             Node(
                 package="rviz2",
@@ -259,6 +306,8 @@ def generate_launch_description() -> LaunchDescription:
     pkg_share = Path(get_package_share_directory("rospug_sim"))
     default_params = str(pkg_share / "config" / "rospug_params.yaml")
     default_slam_params = str(pkg_share / "config" / "slam_toolbox_online_async.yaml")
+    default_map = str(pkg_share / "maps" / "warehouse_map.yaml")
+    default_amcl_params = str(pkg_share / "config" / "amcl_params.yaml")
 
     return LaunchDescription(
         [
@@ -305,14 +354,29 @@ def generate_launch_description() -> LaunchDescription:
                 description="Path to slam_toolbox YAML parameter file",
             ),
             DeclareLaunchArgument(
+                "enable_localization",
+                default_value="false",
+                description="Load a saved map YAML with nav2_map_server + AMCL localization and open 2D localization RViz2 config",
+            ),
+            DeclareLaunchArgument(
+                "map",
+                default_value=default_map,
+                description="Path to saved map YAML file for nav2_map_server",
+            ),
+            DeclareLaunchArgument(
+                "amcl_params_file",
+                default_value=default_amcl_params,
+                description="Path to AMCL and map_server YAML parameter file",
+            ),
+            DeclareLaunchArgument(
                 "use_sim_time",
                 default_value="true",
-                description="Use Isaac Sim /clock timestamps for slam_toolbox, RViz2, and SLAM TFs",
+                description="Use Isaac Sim /clock timestamps for SLAM/localization, RViz2, and TFs",
             ),
             DeclareLaunchArgument(
                 "publish_lidar_tf",
-                default_value="true",
-                description="Publish static base_link -> sim_lidar extrinsic TF",
+                default_value="auto",
+                description="Publish static base_link -> sim_lidar extrinsic TF (auto | true | false)",
             ),
             DeclareLaunchArgument(
                 "publish_fallback_tf",
@@ -320,6 +384,21 @@ def generate_launch_description() -> LaunchDescription:
                 description="Publish static world -> base_link fallback TF when SLAM is disabled and no /tf exists (auto | true | false)",
             ),
             DeclareLaunchArgument("enable_nav", default_value="true", description="Launch Stage 2B navigation node"),
+            DeclareLaunchArgument(
+                "wait_for_goal",
+                default_value="",
+                description="Optional bool override: stand idle until /goal_pose or waypoint arrives",
+            ),
+            DeclareLaunchArgument(
+                "waypoints_file",
+                default_value="",
+                description="Optional YAML waypoint patrol file path",
+            ),
+            DeclareLaunchArgument(
+                "patrol_loop",
+                default_value="",
+                description="Optional bool override to loop continuously over loaded/queued waypoints",
+            ),
             DeclareLaunchArgument("enable_log", default_value="", description="Optional bool override for JSONL logging"),
             DeclareLaunchArgument("log_dir", default_value="", description="Optional shared session log directory"),
             OpaqueFunction(function=_launch_setup),
