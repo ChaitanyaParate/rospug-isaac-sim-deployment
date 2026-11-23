@@ -5,6 +5,7 @@ Examples:
   ros2 launch rospug_sim rospug_sim.launch.py mode:=classical rviz:=false
   ros2 launch rospug_sim rospug_sim.launch.py params_file:=/path/to/my_params.yaml
   ros2 launch rospug_sim rospug_sim.launch.py profile:=rear_swing allow_crab:=true
+  ros2 launch rospug_sim rospug_sim.launch.py enable_slam:=true
 """
 
 from __future__ import annotations
@@ -17,7 +18,8 @@ import yaml
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, LogInfo, OpaqueFunction
+from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
@@ -69,6 +71,11 @@ def _launch_setup(context, *args, **kwargs):
     enable_vis = _as_bool(LaunchConfiguration("enable_vis").perform(context))
     enable_rviz = _as_bool(LaunchConfiguration("rviz").perform(context))
     enable_nav = _as_bool(LaunchConfiguration("enable_nav").perform(context))
+    enable_slam = _as_bool(LaunchConfiguration("enable_slam").perform(context))
+    slam_params_file = LaunchConfiguration("slam_params_file").perform(context).strip()
+    use_sim_time_str = LaunchConfiguration("use_sim_time").perform(context).strip() or "true"
+    use_sim_time_bool = _as_bool(use_sim_time_str)
+    publish_lidar_tf = _as_bool(LaunchConfiguration("publish_lidar_tf").perform(context))
     fallback_tf_mode = LaunchConfiguration("publish_fallback_tf").perform(context).strip().lower()
     enable_log_arg = LaunchConfiguration("enable_log").perform(context).strip()
     log_dir_arg = LaunchConfiguration("log_dir").perform(context).strip()
@@ -119,10 +126,9 @@ def _launch_setup(context, *args, **kwargs):
 
     actions = []
 
-    # 1. LiDAR filter + ray marker viewer + RViz2 + fallback TF
+    # 1. LiDAR filter + ray marker viewer + TFs + optional slam_toolbox + RViz2
     if enable_vis:
         scan_yaml = str(pkg_share / "config" / "scan_200.yaml")
-        scan_rviz = str(pkg_share / "config" / "scan_200.rviz")
 
         actions.append(
             Node(
@@ -144,40 +150,71 @@ def _launch_setup(context, *args, **kwargs):
             )
         )
 
-        add_tf = False
-        if fallback_tf_mode == "true":
-            add_tf = True
-        elif fallback_tf_mode == "auto":
-            add_tf = not _tf_topic_has_publisher()
+        # Fallback world -> base_link only when SLAM is disabled and no external /tf exists
+        add_world_base_tf = False
+        if not enable_slam:
+            if fallback_tf_mode == "true":
+                add_world_base_tf = True
+            elif fallback_tf_mode == "auto":
+                add_world_base_tf = not _tf_topic_has_publisher()
 
-        if add_tf:
+        if add_world_base_tf:
             actions.append(
                 Node(
                     package="tf2_ros",
                     executable="static_transform_publisher",
                     name="rospug_world_to_base_tf",
-                    arguments=["0", "0", "0", "0", "0", "0", "world", "base_link"],
-                )
-            )
-            actions.append(
-                Node(
-                    package="tf2_ros",
-                    executable="static_transform_publisher",
-                    name="rospug_base_to_lidar_tf",
-                    arguments=["0.0985", "0.0", "0.0954", "0", "0", "0", "base_link", "sim_lidar"],
+                    arguments=[
+                        "--x", "0", "--y", "0", "--z", "0",
+                        "--roll", "0", "--pitch", "0", "--yaw", "0",
+                        "--frame-id", "world", "--child-frame-id", "base_link",
+                    ],
                 )
             )
 
-        if enable_rviz:
-            actions.append(
-                Node(
-                    package="rviz2",
-                    executable="rviz2",
-                    name="rviz2",
-                    arguments=["-d", scan_rviz],
-                    output="screen",
-                )
+    if publish_lidar_tf and (enable_vis or enable_slam):
+        lidar_tf_params = [{"use_sim_time": use_sim_time_bool}] if enable_slam else []
+        actions.append(
+            Node(
+                package="tf2_ros",
+                executable="static_transform_publisher",
+                name="rospug_base_to_lidar_tf",
+                arguments=[
+                    "--x", "0.0985", "--y", "0.0", "--z", "0.0954",
+                    "--roll", "0", "--pitch", "0", "--yaw", "0",
+                    "--frame-id", "base_link", "--child-frame-id", "sim_lidar",
+                ],
+                parameters=lidar_tf_params,
             )
+        )
+
+    if enable_slam:
+        slam_toolbox_share = Path(get_package_share_directory("slam_toolbox"))
+        actions.append(
+            IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(
+                    str(slam_toolbox_share / "launch" / "online_async_launch.py")
+                ),
+                launch_arguments={
+                    "use_sim_time": use_sim_time_str,
+                    "slam_params_file": slam_params_file,
+                }.items(),
+            )
+        )
+
+    if enable_rviz and (enable_vis or enable_slam):
+        rviz_cfg = str(pkg_share / "config" / ("slam_2d.rviz" if enable_slam else "scan_200.rviz"))
+        rviz_params = [{"use_sim_time": use_sim_time_bool}] if enable_slam else []
+        actions.append(
+            Node(
+                package="rviz2",
+                executable="rviz2",
+                name="rviz2",
+                arguments=["-d", rviz_cfg],
+                parameters=rviz_params,
+                output="screen",
+            )
+        )
 
     # 2. Stage 1 Low-Level CPG-RL Locomotion Node
     ll_params = [params_file] + ([ll_overrides] if ll_overrides else [])
@@ -221,6 +258,7 @@ def _launch_setup(context, *args, **kwargs):
 def generate_launch_description() -> LaunchDescription:
     pkg_share = Path(get_package_share_directory("rospug_sim"))
     default_params = str(pkg_share / "config" / "rospug_params.yaml")
+    default_slam_params = str(pkg_share / "config" / "slam_toolbox_online_async.yaml")
 
     return LaunchDescription(
         [
@@ -257,9 +295,29 @@ def generate_launch_description() -> LaunchDescription:
             DeclareLaunchArgument("enable_vis", default_value="true", description="Launch LiDAR filter and ray markers"),
             DeclareLaunchArgument("rviz", default_value="true", description="Launch RViz2 GUI"),
             DeclareLaunchArgument(
+                "enable_slam",
+                default_value="false",
+                description="Launch slam_toolbox (online_async) and open 2D SLAM RViz2 config (requires odom -> base_link TF)",
+            ),
+            DeclareLaunchArgument(
+                "slam_params_file",
+                default_value=default_slam_params,
+                description="Path to slam_toolbox YAML parameter file",
+            ),
+            DeclareLaunchArgument(
+                "use_sim_time",
+                default_value="true",
+                description="Use Isaac Sim /clock timestamps for slam_toolbox, RViz2, and SLAM TFs",
+            ),
+            DeclareLaunchArgument(
+                "publish_lidar_tf",
+                default_value="true",
+                description="Publish static base_link -> sim_lidar extrinsic TF",
+            ),
+            DeclareLaunchArgument(
                 "publish_fallback_tf",
                 default_value="auto",
-                description="Publish static world->base_link->sim_lidar TFs if missing (auto | true | false)",
+                description="Publish static world -> base_link fallback TF when SLAM is disabled and no /tf exists (auto | true | false)",
             ),
             DeclareLaunchArgument("enable_nav", default_value="true", description="Launch Stage 2B navigation node"),
             DeclareLaunchArgument("enable_log", default_value="", description="Optional bool override for JSONL logging"),
