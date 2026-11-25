@@ -21,23 +21,27 @@ Closed-loop deployment of the trained **ROSpug** hierarchical CPG-RL locomotion 
 
 ```text
 Isaac Sim (120 Hz PhysX, scenes/warehouse_ros_pug.usd)
+  ├── /clock, /odom, /tf, /tf_static
+  │      └── slam_toolbox (mapping) OR map_server + AMCL (saved map) ──► /map, map -> odom
   ├── /scan_rplidar ──► rospug_sim.visualize_lidar_rays ──► /scan_200, /scan_200/rays
-  │                                                               │
-  ├── /imu ─────────────┬─────────────────────────────────────────▼
-  │                     │                       rospug_sim.navigation_node
-  │                     │                       (4 Hz Stage 2B PPO / 10 Hz safety)
-  │                     │                                │ /cmd_vel [vx, vy, wz]
-  │                     ▼                                ▼
-  └── /joint_states ──► rospug_sim.locomotion_node ◄─────┘
-                        (20 Hz Stage 1 PPO, 120 Hz CPG substeps)
+  │        │                                                       │
+  │        ▼                                                       ▼
+  │   rospug_sim.global_planner ──────────────────► rospug_sim.navigation_node
+  │   (2D A* + dynamic LiDAR obstacles)             (4 Hz Stage 2B PPO / 10 Hz safety)
+  │                                                          │ /cmd_vel [vx, vy, wz]
+  ├── /imu ──────────────────────────────────────────────────▼
+  └── /joint_states ──► rospug_sim.locomotion_node ◄─────────┘
+                        (20 Hz Stage 1 PPO, 120 Hz CPG + neutral stand hold)
                                  │ /joint_command (12D position targets)
                                  ▼
                         Isaac Sim ROS_Control (120 Hz)
 ```
 
-- **Stage 2B High-Level Navigation** ([rospug_sim/navigation_node.py](rospug_sim/navigation_node.py)): Evaluates the 48D PPO navigation policy (`highlevel_nav_policy.pt`) at **4 Hz** on 36-sector `2.5 m` LiDAR clearances (`[-100°, +100°]`), IMU roll/pitch/yaw rate, and previous commands, with **10 Hz** safety reflex checks, `0.40 m` RPLIDAR blind-zone latching, and RViz2 HUD markers (`/scan_200/nav_hud`). Also supports `classical` and `teleop` modes.
-- **Stage 1 Low-Level Locomotion** ([rospug_sim/locomotion_node.py](rospug_sim/locomotion_node.py), [rospug_sim/cpg_core.py](rospug_sim/cpg_core.py)): Evaluates the 60D Stage 1 CPG-RL policy (`scratch_omni` by default, or `rear_swing`) every **6 simulation substeps (20 Hz sim time)**, steps the Hopf trot oscillator + `SoftwareActuatorObserver` on every **120 Hz** `/imu` substep (matching Isaac Lab `DirectRLEnv.step()` decimation parity and GPO `tanh`), and publishes 12D joint position targets on `/joint_command`.
-- **200° LiDAR Visualization** ([rospug_sim/visualize_lidar_rays.py](rospug_sim/visualize_lidar_rays.py)): Runs `laser_filters` (`/scan_rplidar -> /scan_200`) using [config/scan_200.yaml](config/scan_200.yaml), publishes green hit-ray `LINE_LIST` markers (`/scan_200/rays`), fallback static TF (`world -> base_link -> sim_lidar` if needed), and launches RViz2 with [config/scan_200.rviz](config/scan_200.rviz).
+- **2D Global Planner & Live Dynamic Obstacle Replanning** ([rospug_sim/global_planner.py](rospug_sim/global_planner.py)): 8-connected A* over `/map` (`0.24 m` lethal inflation, `0.60 m` soft aisle-centering clearance cost) with live `/scan_rplidar` dynamic obstacle stamping (`20 s` TTL, free-space ray clearing, and `< 0.40 m` blind-zone virtual obstacles) plus `0.75 m` pure-pursuit lookahead steering into Stage 2B navigation.
+- **Stage 2B High-Level Navigation** ([rospug_sim/navigation_node.py](rospug_sim/navigation_node.py)): Evaluates the 48D PPO navigation policy (`highlevel_nav_policy.pt`) at **4 Hz** on 36-sector `2.5 m` LiDAR clearances (`[-100°, +100°]`), IMU roll/pitch/yaw rate, and previous commands, with **10 Hz** safety reflex checks, clean turnaround onto replanned alternate aisles, `/rospug/planned_path` + RViz2 HUD/obstacle markers (`/scan_200/nav_hud`, `/scan_200/goal_markers`), and `classical` / `teleop` modes.
+- **Stage 1 Low-Level Locomotion & Neutral Idle Stand Hold** ([rospug_sim/locomotion_node.py](rospug_sim/locomotion_node.py), [rospug_sim/cpg_core.py](rospug_sim/cpg_core.py)): Evaluates the 60D Stage 1 CPG-RL policy (`scratch_omni` by default, or `rear_swing`) every **6 simulation substeps (20 Hz sim time)**, steps the Hopf trot oscillator + `SoftwareActuatorObserver` on every **120 Hz** `/imu` substep, holds a smooth neutral `0.0 rad` standing pose when `cmd_vel` is zero (`stand_when_idle: true`), and publishes 12D joint position targets on `/joint_command`.
+- **2D SLAM & Saved-Map Localization**: Runs `slam_toolbox` (`online_async`) for live mapping, or `nav2_map_server` + `nav2_amcl` (`OmniMotionModel`) + `nav2_lifecycle_manager` to localize on saved occupancy maps such as [maps/warehouse_map.yaml](maps/warehouse_map.yaml).
+- **200° LiDAR Visualization** ([rospug_sim/visualize_lidar_rays.py](rospug_sim/visualize_lidar_rays.py)): Runs `laser_filters` (`/scan_rplidar -> /scan_200`) using [config/scan_200.yaml](config/scan_200.yaml), publishes green hit-ray `LINE_LIST` markers (`/scan_200/rays`), fallback static TF (`world -> base_link -> sim_lidar` if needed), and launches RViz2.
 
 ---
 
@@ -62,17 +66,19 @@ rospug_sim_deployment/
 ├── rospug_sim/                       # ROS 2 Python deployment package
 │   ├── __init__.py
 │   ├── cpg_core.py                   # Hopf CPG, observer, PMTG decoder, math, policy loader
-│   ├── locomotion_node.py            # Stage 1 CPG-RL node (20 Hz policy / 120 Hz substeps)
-│   ├── navigation_node.py            # Stage 2B neural avoidance, classical fallback, & teleop
+│   ├── global_planner.py             # 2D A* global planner + dynamic LiDAR obstacle layer
+│   ├── locomotion_node.py            # Stage 1 CPG-RL node (20 Hz policy / 120 Hz substeps / idle stand)
+│   ├── navigation_node.py            # Stage 2B neural avoidance, A* goal tracking, classical, & teleop
 │   └── visualize_lidar_rays.py       # 200° LaserScan filter, hit-ray markers, & RViz2 launcher
-├── config/                           # ROS 2 parameters, LiDAR filter, SLAM, AMCL, & RViz2 configs
+├── config/                           # ROS 2 parameters, LiDAR filter, SLAM, AMCL, patrol, & RViz2 configs
 │   ├── rospug_params.yaml
 │   ├── scan_200.yaml
 │   ├── scan_200.rviz
 │   ├── slam_toolbox_online_async.yaml
 │   ├── slam_2d.rviz
 │   ├── amcl_params.yaml
-│   └── localization_2d.rviz
+│   ├── localization_2d.rviz
+│   └── warehouse_patrol.yaml
 ├── maps/                             # Saved 2D occupancy grid maps (.yaml + .pgm)
 │   ├── warehouse_map.yaml
 │   └── warehouse_map.pgm
@@ -98,11 +104,12 @@ rospug_sim_deployment/
 | [launch/slam.launch.py](launch/slam.launch.py) | Standalone `slam_toolbox` (`online_async`) + `base_link -> sim_lidar` TF + 2D SLAM RViz2 launch |
 | [launch/localization.launch.py](launch/localization.launch.py) | Standalone saved-map localization (`map_server` + `AMCL` + `lifecycle_manager`) + RViz2 launch |
 | [deploy_rospug_sim.py](deploy_rospug_sim.py) | Standalone unified launcher starting LiDAR visualization, locomotion, navigation, and session logging |
-| [rospug_sim/locomotion_node.py](rospug_sim/locomotion_node.py) | Stage 1 CPG-RL locomotion ROS 2 node (`20 Hz` policy / `120 Hz` CPG substeps) |
-| [rospug_sim/navigation_node.py](rospug_sim/navigation_node.py) | Stage 2B neural avoidance (`4 Hz`/`10 Hz`), classical reactive fallback, and keyboard teleop |
+| [rospug_sim/global_planner.py](rospug_sim/global_planner.py) | Live-obstacle 2D A* global path planner with dynamic LiDAR stamping, free-ray clearing, and lookahead |
+| [rospug_sim/locomotion_node.py](rospug_sim/locomotion_node.py) | Stage 1 CPG-RL locomotion ROS 2 node (`20 Hz` policy / `120 Hz` CPG substeps / neutral idle stand hold) |
+| [rospug_sim/navigation_node.py](rospug_sim/navigation_node.py) | Stage 2B neural avoidance (`4 Hz`/`10 Hz`), global/dynamic A* replanning, classical fallback, & teleop |
 | [rospug_sim/cpg_core.py](rospug_sim/cpg_core.py) | Shared `HopfCPGTrot`, `SoftwareActuatorObserver`, PMTG decoder, quaternion/IMU math, and policy loader |
 | [rospug_sim/visualize_lidar_rays.py](rospug_sim/visualize_lidar_rays.py) | 200° `LaserScan` filter, `/scan_200/rays` marker publisher, and RViz2 launcher |
-| [config/](config) | ROS 2 params ([rospug_params.yaml](config/rospug_params.yaml)), `laser_filters` ([scan_200.yaml](config/scan_200.yaml)), SLAM ([slam_toolbox_online_async.yaml](config/slam_toolbox_online_async.yaml)), AMCL ([amcl_params.yaml](config/amcl_params.yaml)), & RViz2 configs ([scan_200.rviz](config/scan_200.rviz), [slam_2d.rviz](config/slam_2d.rviz), [localization_2d.rviz](config/localization_2d.rviz)) |
+| [config/](config) | ROS 2 params ([rospug_params.yaml](config/rospug_params.yaml)), `laser_filters` ([scan_200.yaml](config/scan_200.yaml)), SLAM ([slam_toolbox_online_async.yaml](config/slam_toolbox_online_async.yaml)), AMCL ([amcl_params.yaml](config/amcl_params.yaml)), closed-loop patrol ([warehouse_patrol.yaml](config/warehouse_patrol.yaml)), & RViz2 configs ([scan_200.rviz](config/scan_200.rviz), [slam_2d.rviz](config/slam_2d.rviz), [localization_2d.rviz](config/localization_2d.rviz)) |
 | [maps/](maps) | Saved 2D warehouse occupancy grid ([warehouse_map.yaml](maps/warehouse_map.yaml), [warehouse_map.pgm](maps/warehouse_map.pgm)) |
 | [scenes/warehouse_ros_pug.usd](scenes/warehouse_ros_pug.usd) | Isaac Sim 6.0 warehouse scene referencing [scenes/assets/pug_v5_ros.usd](scenes/assets/pug_v5_ros.usd) via `./assets/pug_v5_ros.usd` |
 | [scripts/usd_asset_audit.py](scripts/usd_asset_audit.py) | Verifies zero broken/personal USD references and optionally localizes cloud S3 assets offline |
@@ -121,13 +128,17 @@ rospug_sim_deployment/
 ## Prerequisites & Installation
 
 - **NVIDIA Isaac Sim 6.0** with ROS 2 Jazzy bridge enabled
-- **ROS 2 Jazzy** with `laser_filters`, `rviz2`, `slam_toolbox`, and Nav2 localization (`map_server`, `amcl`, `lifecycle_manager`, RViz plugins):
+- **ROS 2 Jazzy** with `laser_filters`, `rviz2`, `slam_toolbox`, Nav2 localization (`map_server`, `amcl`, `lifecycle_manager`, RViz plugins), and `python3-scipy` (fast EDT costmaps in [rospug_sim/global_planner.py](rospug_sim/global_planner.py)):
   ```bash
-  sudo apt install ros-jazzy-laser-filters ros-jazzy-rviz2 ros-jazzy-slam-toolbox ros-jazzy-nav2-map-server ros-jazzy-nav2-amcl ros-jazzy-nav2-lifecycle-manager ros-jazzy-nav2-rviz-plugins
+  sudo apt install ros-jazzy-laser-filters ros-jazzy-rviz2 ros-jazzy-slam-toolbox ros-jazzy-nav2-map-server ros-jazzy-nav2-amcl ros-jazzy-nav2-lifecycle-manager ros-jazzy-nav2-rviz-plugins python3-scipy
   ```
 - **Python 3.12+** dependencies (see [requirements.txt](requirements.txt)):
   ```bash
   pip install -r requirements.txt
+  ```
+- **Important terminal rule:** Always deactivate any custom virtualenv (such as `isaacsim-env`) before running `colcon build` or `ros2 launch` so ROS 2 uses system Python (`/usr/bin/python3`):
+  ```bash
+  deactivate 2>/dev/null || true
   ```
 
 ---
@@ -167,19 +178,25 @@ For air-gapped or offline machines, download all cloud S3 dependencies under `sc
 
 ## Quick Start
 
-1. Open [scenes/warehouse_ros_pug.usd](scenes/warehouse_ros_pug.usd) in **Isaac Sim** and press **Play** (wait until `/imu`, `/joint_states`, and `/scan_rplidar` are publishing).
-
 ### Option A: Standard ROS 2 Package (`colcon build` + `ros2 launch`)
 
+#### Build & Basic Launch
+
 ```bash
+deactivate 2>/dev/null || true
 source /opt/ros/jazzy/setup.bash
 colcon build --packages-select rospug_sim
 source install/setup.bash
+```
 
-# Launch full stack using config/rospug_params.yaml defaults
+1. Open [scenes/warehouse_ros_pug.usd](scenes/warehouse_ros_pug.usd) in **Isaac Sim** and press **Play** (wait until `/imu`, `/joint_states`, and `/scan_rplidar` are publishing).
+2. Run any launch mode below from a sourced shell:
+
+```bash
+# Default free-roaming navigation + locomotion + RViz2 (config/rospug_params.yaml defaults)
 ros2 launch rospug_sim rospug_sim.launch.py
 
-# Override with custom YAML parameter file or launch arguments
+# Override with custom YAML parameters or launch arguments
 ros2 launch rospug_sim rospug_sim.launch.py params_file:=/path/to/custom_params.yaml
 ros2 launch rospug_sim rospug_sim.launch.py mode:=classical rviz:=false
 ros2 launch rospug_sim rospug_sim.launch.py profile:=rear_swing allow_crab:=true
@@ -189,60 +206,82 @@ ros2 launch rospug_sim rospug_sim.launch.py enable_nav:=false
 ros2 run rospug_sim navigation_node --ros-args -p mode:=teleop
 ```
 
-### 2D SLAM Mapping (`slam_toolbox`)
+---
 
-Once Isaac Sim publishes `/clock`, `/scan_rplidar`, and `odom -> base_link` on `/tf`:
+### Workflow 1: 2D SLAM Mapping (`slam_toolbox`)
 
-```bash
-# Test standalone slam_toolbox + base_link -> sim_lidar TF + 2D SLAM RViz2
-ros2 launch rospug_sim slam.launch.py
+Follow these steps to build and save a new 2D occupancy map:
 
-# Or run full autonomous locomotion + navigation + live SLAM mapping
-ros2 launch rospug_sim rospug_sim.launch.py enable_slam:=true
+1. **Start Isaac Sim:** Open [scenes/warehouse_ros_pug.usd](scenes/warehouse_ros_pug.usd), press **Play**, and confirm sim time, odometry, TFs, and LiDAR are active (`/clock`, `/odom`, `/tf`, `/tf_static`, `/imu`, `/joint_states`, `/scan_rplidar`):
+   ```bash
+   deactivate 2>/dev/null || true
+   source /opt/ros/jazzy/setup.bash
+   ros2 topic info /clock && ros2 topic info /odom && ros2 topic info /scan_rplidar
+   ```
+2. **Launch Live SLAM + Locomotion + Navigation:**
+   ```bash
+   source install/setup.bash
 
-# Save the generated 2D occupancy map (.pgm + .yaml)
-mkdir -p maps
-ros2 run nav2_map_server map_saver_cli -f maps/warehouse_map
-```
+   # Interactive mapping: free exploration + click "2D Goal Pose" or "Publish Point" anytime
+   ros2 launch rospug_sim rospug_sim.launch.py enable_slam:=true
 
-### Goal Navigation (`2D Goal Pose`) & Waypoint Patrol
+   # Click-only mapping: stand idle until you click a "2D Goal Pose" or waypoint in RViz2
+   ros2 launch rospug_sim rospug_sim.launch.py enable_slam:=true wait_for_goal:=true
 
-In **RViz2** (while `rospug_sim` + SLAM is running):
-- **`2D Goal Pose` (`/goal_pose`):** Click any location on the map to drive there autonomously (Stage 2B + safety reflexes still avoid obstacles along the way) and stop cleanly within `0.35 m`.
-- **`Publish Point` (`/clicked_point`):** Click multiple waypoints in sequence to build a custom path or return-to-start loop on the fly.
-- **Clear goal & resume free exploration:** `ros2 service call /rospug/clear_goal std_srvs/srv/Trigger "{}"`
+   # Closed-loop warehouse patrol (tracks config/warehouse_patrol.yaml to close both aisles & outer loop)
+   ros2 launch rospug_sim rospug_sim.launch.py enable_slam:=true \
+     waypoints_file:=$(ros2 pkg prefix rospug_sim)/share/rospug_sim/config/warehouse_patrol.yaml \
+     patrol_loop:=true
 
-To run an autonomous closed-loop patrol from [config/warehouse_patrol.yaml](config/warehouse_patrol.yaml) (or wait idle at launch until you click a goal):
+   # Or run standalone SLAM + RViz2 only (drive manually with teleop)
+   ros2 launch rospug_sim slam.launch.py publish_lidar_tf:=false
+   ```
+3. **Close the Mapping Loop:** Guide ROSpug around the full warehouse perimeter (using **`2D Goal Pose`** or **`Publish Point`** in RViz2 to revisit the start area) until `slam_toolbox` triggers loop closure and aligns the walls cleanly.
+4. **Save the Map:** Save `.pgm` + `.yaml` directly into [maps/](maps):
+   ```bash
+   mkdir -p maps
+   ros2 run nav2_map_server map_saver_cli -f maps/warehouse_map
+   ```
+5. **Reinstall the Updated Map:** Rebuild so [maps/warehouse_map.yaml](maps/warehouse_map.yaml) and [maps/warehouse_map.pgm](maps/warehouse_map.pgm) are installed into `share/rospug_sim/maps/`:
+   ```bash
+   colcon build --packages-select rospug_sim && source install/setup.bash
+   ```
 
-```bash
-# Closed-loop warehouse patrol (guarantees closing both aisles & outer SLAM loop)
-ros2 launch rospug_sim rospug_sim.launch.py enable_slam:=true publish_lidar_tf:=false \
-  waypoints_file:=$(ros2 pkg prefix rospug_sim)/share/rospug_sim/config/warehouse_patrol.yaml \
-  patrol_loop:=true
+---
 
-# Stand idle until you click a 2D Goal Pose in RViz2
-ros2 launch rospug_sim rospug_sim.launch.py enable_slam:=true publish_lidar_tf:=false wait_for_goal:=true
-```
+### Workflow 2: Saved-Map Localization & Autonomous Navigation (`map_server` + `AMCL` + 2D A\*)
 
-### Saved-Map Localization & Navigation (`map_server` + `AMCL`)
+Follow these steps to navigate on an existing map (with live dynamic LiDAR obstacle detection and alternate-aisle replanning):
 
-Load the bundled [maps/warehouse_map.yaml](maps/warehouse_map.yaml) map (or any custom saved map) with `nav2_map_server` and `nav2_amcl` instead of mapping from scratch:
+1. **Start Isaac Sim:** Open [scenes/warehouse_ros_pug.usd](scenes/warehouse_ros_pug.usd) and press **Play**.
+2. **Launch Localization + Navigation:**
+   ```bash
+   deactivate 2>/dev/null || true
+   source /opt/ros/jazzy/setup.bash
+   source install/setup.bash
 
-```bash
-# 1. Standalone saved-map localization test (loads maps/warehouse_map.yaml + RViz2)
-ros2 launch rospug_sim localization.launch.py
+   # Recommended: load maps/warehouse_map.yaml and stand idle ([LL:STAND]) until you click a goal
+   ros2 launch rospug_sim rospug_sim.launch.py enable_localization:=true wait_for_goal:=true
 
-# 2. Full autonomous navigation on the saved warehouse map (idle until RViz2 2D Goal Pose click)
-ros2 launch rospug_sim rospug_sim.launch.py enable_localization:=true wait_for_goal:=true
+   # Free exploration on the saved map + click "2D Goal Pose" / "Publish Point" anytime
+   ros2 launch rospug_sim rospug_sim.launch.py enable_localization:=true
 
-# 3. Free exploration on the saved map + on-the-fly 2D Goal Pose / Publish Point clicks
-ros2 launch rospug_sim rospug_sim.launch.py enable_localization:=true
+   # Load any custom saved .yaml map
+   ros2 launch rospug_sim rospug_sim.launch.py enable_localization:=true \
+     map:=/path/to/custom_map.yaml wait_for_goal:=true
 
-# 4. Load any other saved .yaml map
-ros2 launch rospug_sim rospug_sim.launch.py enable_localization:=true map:=/path/to/custom_map.yaml
-```
-
-If ROSpug starts away from `(0, 0, 0)` on the loaded map, use **`2D Pose Estimate`** (`/initialpose`) in RViz2 to align the AMCL particle cloud before sending a **`2D Goal Pose`**.
+   # Standalone localization test only (map_server + AMCL + RViz2)
+   ros2 launch rospug_sim localization.launch.py
+   ```
+3. **Align Initial Pose (if needed):** AMCL initializes at `(0, 0, 0)`. If ROSpug spawns elsewhere on the loaded map, select **`2D Pose Estimate`** (`/initialpose`) in the RViz2 toolbar and drag at the robot's pose until the green `AMCL Particle Cloud` aligns with the walls.
+4. **Click Goals or Waypoints in RViz2:**
+   - **`2D Goal Pose` (`/goal_pose`):** Plans a global 2D A\* path on `/map` (`cyan` line) avoiding mapped racks/walls. While waiting (`[WAIT_GOAL]` or after arrival), `locomotion_node` holds a steady `[LL:STAND]` neutral pose (`0.0 rad`).
+   - **`Publish Point` (`/clicked_point`):** Queue multiple sequential waypoints for custom multi-point routes.
+   - **Unmapped Dynamic Obstacles & Rerouting:** If you drop a new obstacle in the warehouse scene that is not on the saved map, live `/scan_rplidar` stamps it as **orange cubes** in RViz2, A\* immediately replans around an alternate open aisle (`/rospug/planned_path`), and ROSpug pivots cleanly onto the new route. If every route to the goal is completely sealed off, ROSpug stops safely and displays `GOAL UNREACHABLE` until a path opens.
+5. **Cancel Active Goal / Reset Queue:**
+   ```bash
+   ros2 service call /rospug/clear_goal std_srvs/srv/Trigger "{}"
+   ```
 
 ### Option B: Standalone Launcher (`deploy_rospug_sim.py`)
 
@@ -299,20 +338,31 @@ python3 -m rospug_sim.navigation_node --mode neural
 
 ---
 
-## ROS 2 Topics & Frames
+## ROS 2 Topics, Services & Frames
 
-| Topic | Type | Direction | Description |
+| Topic / Service | Type | Direction | Description |
 | :--- | :--- | :--- | :--- |
+| `/clock` | `rosgraph_msgs/Clock` | Isaac Sim → Nodes | Simulation time synchronized across SLAM, AMCL, and RViz2 (`use_sim_time:=true`) |
+| `/odom` | `nav_msgs/Odometry` | Isaac Sim → Nav / RViz2 | Simulated base odometry (`odom` frame) |
+| `/tf`, `/tf_static` | `tf2_msgs/TFMessage` | Isaac Sim / SLAM / AMCL ↔ All | Transform tree (`map -> odom -> base_link -> sim_lidar`) |
 | `/imu` | `sensor_msgs/Imu` | Isaac Sim → Nodes | Body IMU (`120 Hz` sim time; also drives CPG substep sync) |
 | `/joint_states` | `sensor_msgs/JointState` | Isaac Sim → Locomotion | Measured 12-DOF joint positions, velocities, and efforts |
 | `/joint_command` | `sensor_msgs/JointState` | Locomotion → Isaac Sim | 12-DOF joint position targets (`position` mode) |
-| `/scan_rplidar` | `sensor_msgs/LaserScan` | Isaac Sim → Filter | Raw 360° RTX RPLIDAR S2E scan (`0.40 m` near-clip emits `-1.0`) |
+| `/scan_rplidar` | `sensor_msgs/LaserScan` | Isaac Sim → Filter / Planner | Raw 360° RTX RPLIDAR S2E scan (`0.40 m` near-clip emits `-1.0`) |
 | `/scan_200` | `sensor_msgs/LaserScan` | Filter → Nav / RViz2 | Angular-filtered `[-100°, +100°]` scan (`1777` beams) |
 | `/scan_200/rays` | `visualization_msgs/Marker` | Vis → RViz2 | Downsampled green hit-ray visualization |
-| `/scan_200/nav_hud` | `visualization_msgs/MarkerArray` | Nav → RViz2 | Desired velocity arrow + `d_front` / `d_left` / `d_right` / reflex status |
+| `/scan_200/nav_hud` | `visualization_msgs/MarkerArray` | Nav → RViz2 | Desired velocity arrow + `d_front` / `d_left` / `d_right` / reflex / goal HUD |
+| `/scan_200/goal_markers` | `visualization_msgs/MarkerArray` | Nav → RViz2 | Active goal cylinder, queued waypoints, cyan A\* route, and orange dynamic LiDAR obstacles |
+| `/map` | `nav_msgs/OccupancyGrid` | `slam_toolbox` / `map_server` → Nav / AMCL | 2D occupancy grid (`RELIABLE` + `TRANSIENT_LOCAL`) |
+| `/particle_cloud` | `nav2_msgs/ParticleCloud` | AMCL → RViz2 | Localization particle filter cloud (`BEST_EFFORT`) |
+| `/initialpose` | `geometry_msgs/PoseWithCovarianceStamped` | RViz2 (`2D Pose Estimate`) → AMCL | Manual initial pose relocalization on the loaded map |
+| `/goal_pose` | `geometry_msgs/PoseStamped` | RViz2 (`2D Goal Pose`) → Nav | Single autonomous navigation target in `map` frame |
+| `/clicked_point` | `geometry_msgs/PointStamped` | RViz2 (`Publish Point`) → Nav | Append sequential waypoints to the active queue |
+| `/rospug/planned_path` | `nav_msgs/Path` | Nav → RViz2 / Monitor | Live 2D A\* path computed over `/map` + dynamic LiDAR obstacles |
 | `/cmd_vel` | `geometry_msgs/Twist` | Nav → Locomotion | High-level `[vx, vy, wz]` velocity setpoints |
+| `/rospug/clear_goal` | `std_srvs/Trigger` | CLI → Nav | Clear the active goal/waypoint queue and planned path |
 
-All ROS 2 topics use `RELIABLE` + `VOLATILE` QoS; `sim_lidar` is the fixed frame for LiDAR/RViz2.
+Unless noted above, topics use `RELIABLE` + `VOLATILE` QoS (`/map` uses `TRANSIENT_LOCAL` and `/particle_cloud` uses `BEST_EFFORT`). The RViz2 fixed frame is `map` when `enable_slam:=true` or `enable_localization:=true` (`sim_lidar` in standalone LiDAR mode).
 
 ---
 
@@ -329,6 +379,9 @@ JSONL/JSON debug logging is **disabled by default**. To enable telemetry recordi
 
 ## Notes & Troubleshooting
 
+- **Automatic LiDAR TF Detection (`publish_lidar_tf:=auto`):** [launch/rospug_sim.launch.py](launch/rospug_sim.launch.py) defaults `publish_lidar_tf` to `auto`, skipping its fallback static `base_link -> sim_lidar` publisher whenever Isaac Sim's `ROS_Odom` OmniGraph is already broadcasting `/tf_static`.
+- **Neutral Idle Standing Hold (`stand_when_idle: true`):** When `wait_for_goal:=true` or after arriving at a goal (`cmd_vel = (0, 0, 0)`), [rospug_sim/locomotion_node.py](rospug_sim/locomotion_node.py) smoothly blends toward neutral `0.0 rad` (`[LL:STAND]`) instead of running the trot CPG in place. Pass `ros2 run rospug_sim locomotion_node --no-stand-when-idle` or set `stand_when_idle: false` to keep trotting at zero velocity.
+- **Global Planner & Dynamic Rerouting Tuning:** Adjust `use_global_planner`, `planner_robot_radius_m` (`0.24`), `planner_cost_radius_m` (`0.60`), `planner_lookahead_m` (`0.75`), `dynamic_obstacle_ttl_s` (`20.0`), and `replan_period_s` (`1.0`) in [config/rospug_params.yaml](config/rospug_params.yaml) if you deploy in narrower corridors or faster-changing scenes.
 - **Inference Backend:** Uses `torch.jit.load` (`TorchScript`, ~`0.3 ms`/step on CPU) when `onnxruntime` is not installed (`--backend auto`).
-- **RPLIDAR S2E Blind Zone (`< 0.40 m`):** Isaac Sim's `RPLIDAR_S2E` returns `-1.0` for hits closer than `0.40 m`. [rospug_sim/navigation_node.py](rospug_sim/navigation_node.py) latches empty sectors adjacent to near returns (`< 0.46 m`) or previously `< 0.58 m` to `0.36 m` so side walls do not falsely look like open `2.50 m` space.
+- **RPLIDAR S2E Blind Zone (`< 0.40 m`):** Isaac Sim's `RPLIDAR_S2E` returns `-1.0` for hits closer than `0.40 m`. [rospug_sim/navigation_node.py](rospug_sim/navigation_node.py) latches empty sectors adjacent to near returns (`< 0.46 m`) or previously `< 0.58 m` to `0.36 m` so side walls do not falsely look like open `2.50 m` space, and stamps a virtual dynamic obstacle ahead when global planning is active.
 - **Automatic Sim Reset Handling:** If you stop and restart Play in Isaac Sim (`imu_stamp_sec` rewinds), [rospug_sim/locomotion_node.py](rospug_sim/locomotion_node.py) automatically resets its Hopf CPG oscillator, software actuator observer, and `previous_actions`.

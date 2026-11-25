@@ -512,3 +512,4 @@ class GridAStarPlanner:
                 found_la = True
 
         return lookahead_pt, best_idx, best_dist, remaining_arc
+
