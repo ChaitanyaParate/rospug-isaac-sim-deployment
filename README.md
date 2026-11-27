@@ -12,7 +12,7 @@ Closed-loop **ROS 2 Jazzy** deployment stack for the **ROSpug** quadruped in **N
 
 ## Demo
 
-<!-- Drag & drop media/rospug_sim_locomotion_navigation.mp4 into GitHub's README editor (or an Issue box) and paste the resulting bare https://github.com/user-attachments/assets/<id> URL on its own line below for GitHub's native inline MP4 player: -->
+https://github.com/user-attachments/assets/60943295-e9f7-459d-870f-7815a6faa458
 
 [▶ Watch 1080p Autonomous Locomotion & Navigation Demo (`2:27`, MP4)](media/rospug_sim_locomotion_navigation.mp4)
 
