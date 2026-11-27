@@ -12,9 +12,9 @@ Closed-loop **ROS 2 Jazzy** deployment stack for the **ROSpug** quadruped in **N
 
 ## Demo
 
-<video src="media/rospug_sim_locomotion.mp4" controls muted playsinline width="100%"></video>
+<!-- Drag & drop media/rospug_sim_locomotion_navigation.mp4 into GitHub's README editor (or an Issue box) and paste the resulting bare https://github.com/user-attachments/assets/<id> URL on its own line below for GitHub's native inline MP4 player: -->
 
-[▶ Watch 720p Autonomous Locomotion & Navigation Demo (`1:55`, MP4)](media/rospug_sim_locomotion.mp4)
+[▶ Watch 1080p Autonomous Locomotion & Navigation Demo (`2:27`, MP4)](media/rospug_sim_locomotion_navigation.mp4)
 
 ## Key Highlights
 
@@ -151,7 +151,7 @@ rospug_sim_deployment/
 │
 ├── media/
 │   ├── system_architecture.png                # 4-tier hierarchical deployment architecture diagram
-│   └── rospug_sim_locomotion.mp4              # Full 720p closed-loop simulation demo recording (1:55)
+│   └── rospug_sim_locomotion_navigation.mp4   # Full 1080p locomotion, SLAM & A* navigation demo (2:27)
 │
 └── resource/
     └── rospug_sim                             # ament resource index marker
