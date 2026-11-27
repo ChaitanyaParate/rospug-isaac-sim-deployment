@@ -8,6 +8,8 @@
 
 Closed-loop **ROS 2 Jazzy** deployment stack for the **ROSpug** quadruped in **NVIDIA Isaac Sim 6.0**, combining hierarchical Stage 1 CPG-RL locomotion, Stage 2B neural LiDAR obstacle avoidance, live-obstacle 2D A\* global replanning, and 2D SLAM / AMCL navigation.
 
+> **Companion Repositories:** **Sim-to-Real** Jetson Nano hardware deployment, paper benchmarks, & Wi-Fi SLAM offload → [`ChaitanyaParate/rospug-cpg-rl`](https://github.com/ChaitanyaParate/rospug-cpg-rl) | Isaac Lab RL Training → [`ChaitanyaParate/rospug_isaac_lab`](https://github.com/ChaitanyaParate/rospug_isaac_lab)
+
 ## Demo
 
 <video src="media/rospug_sim_locomotion.mp4" controls muted playsinline width="100%"></video>
@@ -163,6 +165,16 @@ rospug_sim_deployment/
 | [**Configs & Launch Guide (`config/README.md`)**](config/README.md) | Users & Developers | YAML/RViz presets, all `rospug_sim.launch.py` arguments, and A\* / idle-stand tuning parameters |
 | [**Isaac Sim Scene (`scenes/README.md`)**](scenes/README.md) | Simulation & Robotics | 120 Hz PhysX joint drive parameters, required OmniGraph bridges, & `usd_asset_audit.py` workflow |
 | [**Trained Policies (`policies/README.md`)**](policies/README.md) | Paper Reviewers & ML | Checkpoints table (`60D->16D`, `48D->3D`), `position` vs `actuator_net`, & TorchScript/ONNX backends |
+
+## Companion Repositories
+
+| Repository | Platform | Role in ROSpug Stack |
+| :--- | :--- | :--- |
+| [**`ChaitanyaParate/rospug_isaac_lab`**](https://github.com/ChaitanyaParate/rospug_isaac_lab) | Isaac Lab (PhysX 5, GPU) | Massively-parallel Stage 1 CPG-RL & Stage 2B LiDAR RL training, `ActuatorNetMLP`, & ONNX export |
+| [**`ChaitanyaParate/rospug-isaac-sim-deployment`**](https://github.com/ChaitanyaParate/rospug-isaac-sim-deployment) *(this repo)* | Isaac Sim 6.0 + ROS 2 Jazzy | Closed-loop simulation deployment, `slam_toolbox` mapping, `AMCL`, & live dynamic 2D A\* navigation |
+| [**`ChaitanyaParate/rospug-cpg-rl`**](https://github.com/ChaitanyaParate/rospug-cpg-rl) | Jetson Nano + ROS Melodic / Jazzy | Physical robot deployment, empirical actuator/observer latency benchmarks, paper datasets, & `laptop_nav/` Wi-Fi SLAM offload |
+
+Hardware platform built upon **[Hiwonder/ROSpug](https://github.com/Hiwonder/ROSpug)**.
 
 ## License
 
