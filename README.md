@@ -2,6 +2,7 @@
 
 ![Isaac Sim 6.0](https://img.shields.io/badge/Isaac%20Sim-6.0-76B900?style=flat-square&logo=nvidia)
 ![ROS 2 Jazzy](https://img.shields.io/badge/ROS%202-Jazzy-22314E?style=flat-square&logo=ros)
+![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?style=flat-square&logo=docker)
 ![PyTorch](https://img.shields.io/badge/PyTorch-2.x-EE4C2C?style=flat-square&logo=pytorch)
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square)](LICENSE)
@@ -22,7 +23,7 @@ https://github.com/user-attachments/assets/60943295-e9f7-459d-870f-7815a6faa458
 - **Neural LiDAR Navigation & Safety Reflex:** 4 Hz Stage 2B PPO navigation policy (`[-100°, +100°]` LiDAR sectors) + 10 Hz collision reflex and `< 0.40 m` RPLIDAR S2E blind-zone handling.
 - **Live-Obstacle 2D A\* Global Replanning:** ~6 ms 2D A\* planner over `/map` with real-time `/scan_rplidar` dynamic obstacle stamping, free-ray clearing, blind-zone virtual obstacles, and automatic alternate-aisle rerouting.
 - **Mapping & Saved-Map Localization:** Out-of-the-box `slam_toolbox` (`online_async`) mapping + `nav2_map_server` / `nav2_amcl` localization on bundled [warehouse_map.yaml](maps/warehouse_map.yaml).
-- **Portable ROS 2 & USD Packaging:** Standard `ament_python` (`rospug_sim`) workspace with YAML launch overrides and audited relative Isaac Sim USD scene ([scenes/warehouse_ros_pug.usd](scenes/warehouse_ros_pug.usd)).
+- **Portable ROS 2, Docker & USD Packaging:** Standard `ament_python` (`rospug_sim`) workspace, ready-to-run Docker Compose stack ([Dockerfile](Dockerfile), [docker-compose.yml](docker-compose.yml)), and audited relative Isaac Sim USD scene ([scenes/warehouse_ros_pug.usd](scenes/warehouse_ros_pug.usd)).
 
 ## System Architecture
 
@@ -92,17 +93,53 @@ ros2 run rospug_sim navigation_node --ros-args -p mode:=teleop
 python3 deploy_rospug_sim.py --mode neural
 ```
 
+### Docker Quick Start (No Local ROS 2 Jazzy Required)
+
+Run the entire ROS 2 Jazzy stack in Docker alongside Isaac Sim 6.0 on the host:
+
+1. Open [scenes/warehouse_ros_pug.usd](scenes/warehouse_ros_pug.usd) in **Isaac Sim 6.0** on the host and press **Play** (matching `ROS_DOMAIN_ID`, default `0`).
+2. Allow local X11 access for RViz2 (once per X11 session), build once, and start a service:
+
+```bash
+xhost +local:docker
+docker compose build
+
+# Saved-map AMCL localization + 2D A* navigation (idles in [LL:STAND] until clicked)
+docker compose up nav
+
+# Free-roaming Stage 2B exploration (no map required)
+docker compose up explore
+
+# Live 2D SLAM mapping -> save resulting map to ./maps/warehouse_map.{yaml,pgm}
+docker compose up slam
+docker compose --profile tools run --rm map-saver
+
+# Interactive keyboard teleop
+docker compose --profile teleop run --rm teleop
+```
+
+**Environment overrides & networking:**
+- Override launch behavior via env vars, e.g. `RVIZ=false MAP_FILE=my_map.yaml WAIT_FOR_GOAL=false ENABLE_LOG=true docker compose up nav` (also supports `ROS_DOMAIN_ID` and `RMW_IMPLEMENTATION`).
+- `./maps` and `./logs` are bind-mounted to `/ws/maps` and `/ws/logs` for persistent saved maps and session logs (`ENABLE_LOG=true`).
+- Uses `network_mode: host` with `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` (and omits `ipc: host`) so host Isaac Sim (`UID 1000`) and the container (`root`) communicate cleanly without cross-UID `/dev/shm` FastDDS shared-memory failures.
+
 ## Repository Structure & Documentation
 
 ```text
 rospug_sim_deployment/
 ├── README.md                                  # Project overview, architecture, and quick-start workflows
 ├── LICENSE                                    # Apache-2.0 license
+├── Dockerfile                                 # ROS 2 Jazzy + Nav2 + SLAM + CPU PyTorch / ONNX Runtime image
+├── docker-compose.yml                         # Services: nav, slam, explore, teleop, map-saver (host UDPv4 DDS + X11)
+├── .dockerignore                              # Excludes host build artifacts, scenes, & media from build context
 ├── package.xml                                # ROS 2 ament_python package manifest (rospug_sim)
 ├── setup.py                                   # Entry points & share/rospug_sim data_files installation
 ├── setup.cfg                                  # Console script installation paths
 ├── requirements.txt                           # Python runtime dependencies (numpy, torch, PyYAML)
 ├── deploy_rospug_sim.py                       # Standalone unified launcher (no colcon launch required)
+│
+├── docker/
+│   └── ros_entrypoint.sh                      # Sources ROS 2 Jazzy + /ws/install/setup.bash on container start
 │
 ├── rospug_sim/                                # ROS 2 Jazzy Python deployment package
 │   ├── README.md                              # Node specs, ROS 2 topics/QoS, teleop, & telemetry logs

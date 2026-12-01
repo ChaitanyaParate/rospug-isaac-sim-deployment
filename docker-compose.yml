@@ -1,0 +1,63 @@
+x-rospug-common: &rospug-common
+  build:
+    context: .
+    dockerfile: Dockerfile
+  image: rospug_sim:jazzy
+  network_mode: host
+  environment:
+    - DISPLAY=${DISPLAY:-:0}
+    - QT_X11_NO_MITSHM=1
+    - ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}
+    - RMW_IMPLEMENTATION=${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}
+    - FASTDDS_BUILTIN_TRANSPORTS=${FASTDDS_BUILTIN_TRANSPORTS:-UDPv4}
+  volumes:
+    - /tmp/.X11-unix:/tmp/.X11-unix:rw
+    - ./maps:/ws/maps:rw
+    - ./logs:/ws/logs:rw
+
+services:
+  nav:
+    <<: *rospug-common
+    container_name: rospug_nav
+    command: >
+      ros2 launch rospug_sim rospug_sim.launch.py
+      enable_localization:=true
+      wait_for_goal:=${WAIT_FOR_GOAL:-true}
+      map:=/ws/maps/${MAP_FILE:-warehouse_map.yaml}
+      use_sim_time:=${USE_SIM_TIME:-true}
+      rviz:=${RVIZ:-true}
+      enable_log:=${ENABLE_LOG:-false}
+
+  slam:
+    <<: *rospug-common
+    container_name: rospug_slam
+    command: >
+      ros2 launch rospug_sim rospug_sim.launch.py
+      enable_slam:=true
+      wait_for_goal:=${WAIT_FOR_GOAL:-false}
+      use_sim_time:=${USE_SIM_TIME:-true}
+      rviz:=${RVIZ:-true}
+      enable_log:=${ENABLE_LOG:-false}
+
+  explore:
+    <<: *rospug-common
+    container_name: rospug_explore
+    command: >
+      ros2 launch rospug_sim rospug_sim.launch.py
+      use_sim_time:=${USE_SIM_TIME:-true}
+      rviz:=${RVIZ:-true}
+      enable_log:=${ENABLE_LOG:-false}
+
+  teleop:
+    <<: *rospug-common
+    container_name: rospug_teleop
+    profiles: ["teleop"]
+    stdin_open: true
+    tty: true
+    command: python3 /ws/src/rospug_sim/deploy_rospug_sim.py --mode teleop
+
+  map-saver:
+    <<: *rospug-common
+    container_name: rospug_map_saver
+    profiles: ["tools"]
+    command: ros2 run nav2_map_server map_saver_cli -f /ws/maps/${MAP_NAME:-warehouse_map}
