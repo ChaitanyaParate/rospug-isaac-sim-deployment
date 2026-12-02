@@ -192,8 +192,8 @@ class RospugNavigationNode(Node):
         lidar_yaw_offset_deg: float = 0.0,
         front_stop_dist: float = 0.46,
         max_avoid_turn_deg: float = 95.0,
-        allow_crab: bool = False,
-        max_cmd_vy: float = 0.04,
+        allow_crab: bool = True,
+        max_cmd_vy: float = 0.08,
         goal_tolerance_m: float = 0.35,
         goal_yaw_kp: float = 0.90,
         wait_for_goal: bool = False,
@@ -269,13 +269,16 @@ class RospugNavigationNode(Node):
 
         # Load Stage 2B config parity from env.yaml
         nav_cfg = self._load_nav_yaml(resolved_policy_dir / "env.yaml")
-        self.min_cruise_vx = float(nav_cfg.get("min_cruise_vx", 0.12))
         self.max_vx = float(nav_cfg.get("max_cmd_vx", 0.22))
         configured_max_vy = max(0.0, float(self.get_parameter("max_cmd_vy").value))
-        self.max_vy = configured_max_vy if self.allow_crab else 0.0
+        env_max_vy = float(nav_cfg.get("max_cmd_vy", 0.08))
+        self.max_vy = min(configured_max_vy, env_max_vy) if self.allow_crab else 0.0
         self.max_wz = float(nav_cfg.get("max_cmd_wz", 0.35))
-        self.cmd_ema_alpha = float(nav_cfg.get("cmd_ema_alpha", 0.65))
-        self.lidar_max_dist = float(nav_cfg.get("lidar_max_dist", 2.5))
+        self.cmd_ema_alpha = float(nav_cfg.get("cmd_ema_alpha", 0.78))
+        self.vx_deadband_u = float(nav_cfg.get("vx_deadband_u", 0.10))
+        self.vy_deadband_u = float(nav_cfg.get("vy_deadband_u", 0.18))
+        self.wz_deadband_u = float(nav_cfg.get("wz_deadband_u", 0.15))
+        self.lidar_max_dist = float(nav_cfg.get("lidar_max_dist", 3.5))
         self.lidar_min_dist = float(nav_cfg.get("lidar_min_dist", 0.12))
         self.stop_dist = float(nav_cfg.get("collision_dist_threshold", 0.22))
         self.clearance_dist = float(nav_cfg.get("caution_dist_threshold", 0.60))
@@ -1143,23 +1146,29 @@ class RospugNavigationNode(Node):
         logits = self.predict_fn(obs_48)  # (3,)
         infer_ms = (time.perf_counter() - t0) * 1000.0
 
-        # Action mapping + safety gates
-        min_vx = self.min_cruise_vx if d_front >= 0.55 else 0.0
-        raw_vx = min_vx + 0.5 * (math.tanh(float(logits[0])) + 1.0) * (self.max_vx - min_vx)
-        target_vy = math.tanh(float(logits[1])) * self.max_vy if self.allow_crab else 0.0
-        target_wz = math.tanh(float(logits[2])) * self.max_wz
+        # Continuous soft-shrinkage action mapping (100% parity with RospugNavEnv._pre_physics_step)
+        u_vx = 0.5 * (math.tanh(float(logits[0])) + 1.0)
+        s_vx = max(0.0, min(1.0, (u_vx - self.vx_deadband_u) / (1.0 - self.vx_deadband_u)))
 
-        # Clear-corridor yaw damping only when path ahead & flanks are genuinely open;
-        # when an obstacle is ahead (d_front < 0.75m), never clamp target_wz to 0 (prevents deadlocks).
+        u_vy = math.tanh(float(logits[1]))
+        s_vy = (1.0 if u_vy >= 0.0 else -1.0) * max(
+            0.0, min(1.0, (abs(u_vy) - self.vy_deadband_u) / (1.0 - self.vy_deadband_u))
+        )
+
+        u_wz = math.tanh(float(logits[2]))
+        s_wz = (1.0 if u_wz >= 0.0 else -1.0) * max(
+            0.0, min(1.0, (abs(u_wz) - self.wz_deadband_u) / (1.0 - self.wz_deadband_u))
+        )
+
+        raw_vx = s_vx * self.max_vx
+        target_vy = s_vy * self.max_vy if self.allow_crab else 0.0
+        target_wz = s_wz * self.max_wz
+
+        # Reset avoidance hysteresis when path ahead opens (>= 0.90m);
+        # avoid legacy side-bias overrides so narrow hallways stay straight & centered.
         if d_front >= 0.90:
             self._avoid_start_yaw = None
             self._avoid_turn_dir = None
-            if not goal_active:
-                if d_left >= 0.55 and d_right >= 0.55:
-                    target_wz = _apply_deadband(target_wz, 0.12)
-                else:
-                    away_dir = +1.0 if d_left >= d_right else -1.0
-                    target_wz = away_dir * min(0.14, max(0.05, abs(target_wz) * 0.5))
         elif d_front < 0.75:
             if self._avoid_start_yaw is None:
                 self._avoid_start_yaw = self.current_yaw
@@ -1614,13 +1623,20 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--allow-crab",
         action="store_true",
-        help="Allow lateral vy crabbing during navigation (disabled by default to reduce roll)",
+        default=True,
+        help="Allow lateral vy crabbing during navigation (enabled by default)",
+    )
+    parser.add_argument(
+        "--no-crab",
+        action="store_false",
+        dest="allow_crab",
+        help="Disable lateral vy crabbing during navigation",
     )
     parser.add_argument(
         "--max-cmd-vy",
         type=float,
-        default=0.04,
-        help="Lateral vy speed cap (m/s) when --allow-crab is enabled (default: 0.04)",
+        default=0.08,
+        help="Lateral vy speed cap (m/s) when crabbing is enabled (default: 0.08)",
     )
     parser.add_argument(
         "--goal-tolerance",

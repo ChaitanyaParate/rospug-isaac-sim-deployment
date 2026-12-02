@@ -30,8 +30,8 @@ rospug_navigation_node:
     lidar_yaw_offset_deg: 0.0
     front_stop_dist: 0.46
     max_avoid_turn_deg: 95.0
-    allow_crab: false
-    max_cmd_vy: 0.04                 # Lateral vy cap (m/s) when allow_crab is true
+    allow_crab: true
+    max_cmd_vy: 0.08                 # Lateral vy cap (m/s) when allow_crab is true
     goal_tolerance_m: 0.35           # Stop / advance waypoint within this distance (m)
     goal_yaw_kp: 0.90                # Proportional yaw gain toward active goal
     wait_for_goal: false             # True = stand idle until /goal_pose or waypoint arrives
