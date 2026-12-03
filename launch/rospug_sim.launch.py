@@ -334,7 +334,7 @@ def generate_launch_description() -> LaunchDescription:
             DeclareLaunchArgument(
                 "backend",
                 default_value="",
-                description="Optional override for inference backend (auto | torch | onnx); empty uses YAML",
+                description="Optional override for inference backend (auto | tensorrt | trt | onnx | torch); empty uses YAML",
             ),
             DeclareLaunchArgument(
                 "allow_crab",

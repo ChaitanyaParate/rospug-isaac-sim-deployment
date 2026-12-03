@@ -16,6 +16,9 @@ scripts/
 *.bak
 *.tmp
 *.swp
+*.engine
+*.plan
+*.engine.meta.json
 .vscode/
 .idea/
 

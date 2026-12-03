@@ -49,6 +49,11 @@ pip install -r requirements.txt
 # Always use system Python (deactivate Isaac Sim / conda envs) before building or launching
 deactivate 2>/dev/null || true
 source /opt/ros/jazzy/setup.bash
+
+# Optional: build & verify native TensorRT .engine files (uses TensorRT 10.x + cuda-python on host GPU)
+/usr/bin/python3 scripts/build_trt_engines.py
+/usr/bin/python3 scripts/benchmark_trt.py
+
 colcon build --packages-select rospug_sim
 source install/setup.bash
 ```
@@ -184,7 +189,9 @@ rospug_sim_deployment/
 │   └── stage2b_nav/                           # Stage 2B LiDAR nav policy (highlevel_nav_policy.*, env.yaml)
 │
 ├── scripts/
-│   └── usd_asset_audit.py                     # Verifies portable USD links & caches S3 assets offline
+│   ├── build_trt_engines.py                 # Compiles ONNX policies (+ .onnx.data) into local TensorRT .engine files
+│   ├── benchmark_trt.py                     # Verifies TensorRT vs TorchScript/ONNX numerical parity & latency
+│   └── usd_asset_audit.py                   # Verifies portable USD links & caches S3 assets offline
 │
 ├── media/
 │   ├── system_architecture.png                # 4-tier hierarchical deployment architecture diagram
@@ -201,7 +208,7 @@ rospug_sim_deployment/
 | [**ROS 2 Nodes & Topics (`rospug_sim/README.md`)**](rospug_sim/README.md) | Developers & Reviewers | Node breakdown, live 2D A\* planner details, full ROS 2 Topics/QoS table, teleop keys, & debug logs |
 | [**Configs & Launch Guide (`config/README.md`)**](config/README.md) | Users & Developers | YAML/RViz presets, all `rospug_sim.launch.py` arguments, and A\* / idle-stand tuning parameters |
 | [**Isaac Sim Scene (`scenes/README.md`)**](scenes/README.md) | Simulation & Robotics | 120 Hz PhysX joint drive parameters, required OmniGraph bridges, & `usd_asset_audit.py` workflow |
-| [**Trained Policies (`policies/README.md`)**](policies/README.md) | Paper Reviewers & ML | Checkpoints table (`60D->16D`, `48D->3D`), `position` vs `actuator_net`, & TorchScript/ONNX backends |
+| [**Trained Policies (`policies/README.md`)**](policies/README.md) | Paper Reviewers & ML | Checkpoints table (`60D->16D`, `48D->3D`), `position` vs `actuator_net`, & TensorRT/ONNX/TorchScript backends |
 
 ## Companion Repositories
 

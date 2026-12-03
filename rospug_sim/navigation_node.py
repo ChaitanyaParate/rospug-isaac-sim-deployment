@@ -289,6 +289,7 @@ class RospugNavigationNode(Node):
             self.predict_fn, backend_desc = load_policy_runner(
                 pt_path=resolved_policy_dir / "highlevel_nav_policy.pt",
                 onnx_path=resolved_policy_dir / "highlevel_nav_policy.onnx",
+                engine_path=resolved_policy_dir / "highlevel_nav_policy.engine",
                 backend=resolved_backend,
             )
 
@@ -1592,13 +1593,13 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         "--policy-dir",
         type=Path,
         default=None,
-        help="Directory containing highlevel_nav_policy.pt/.onnx and env.yaml",
+        help="Directory containing highlevel_nav_policy.engine/.onnx/.pt and env.yaml",
     )
     parser.add_argument(
         "--backend",
-        choices=["auto", "torch", "onnx"],
+        choices=["auto", "tensorrt", "trt", "torch", "onnx"],
         default="auto",
-        help="Inference backend (default: auto)",
+        help="Inference backend (default: auto; prefers TensorRT .engine if available, else ONNX/TorchScript)",
     )
     parser.add_argument("--rate-hz", type=float, default=10.0, help="Publish/reflex rate in Hz (default: 10.0)")
     parser.add_argument("--neural-hz", type=float, default=4.0, help="Neural inference rate in Hz (default: 4.0)")

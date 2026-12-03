@@ -6,7 +6,7 @@ rospug_locomotion_node:
   ros__parameters:
     profile: "scratch_omni"          # "scratch_omni" | "rear_swing"
     policy_dir: ""                   # Optional explicit override path; empty uses profile under policies/
-    backend: "auto"                  # "auto" | "torch" | "onnx"
+    backend: "auto"                  # "auto" | "tensorrt" | "onnx" | "torch"
     actuation_mode: "position"       # "position" | "actuator_net"
     cmd_timeout: 1.0                 # Seconds without /cmd_vel before zeroing command (0 disables)
     init_cmd: [0.0, 0.0, 0.0]        # Initial [vx, vy, wz] before /cmd_vel arrives
@@ -24,7 +24,7 @@ rospug_navigation_node:
   ros__parameters:
     mode: "neural"                   # "neural" | "classical" | "teleop"
     policy_dir: ""                   # Optional explicit override path; empty uses policies/stage2b_nav
-    backend: "auto"                  # "auto" | "torch" | "onnx"
+    backend: "auto"                  # "auto" | "tensorrt" | "onnx" | "torch"
     rate_hz: 10.0
     neural_hz: 4.0
     lidar_yaw_offset_deg: 0.0

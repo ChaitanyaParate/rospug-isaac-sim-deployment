@@ -83,7 +83,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--backend",
-        choices=["auto", "torch", "onnx"],
+        choices=["auto", "tensorrt", "trt", "torch", "onnx"],
         default="auto",
         help="Model inference backend (default: auto)",
     )

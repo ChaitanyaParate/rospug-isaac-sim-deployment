@@ -25,6 +25,11 @@ scenes/assets/nvidia_6_0/
 *.swp
 *~
 
+# Hardware-specific compiled TensorRT engines
+*.engine
+*.plan
+*.engine.meta.json
+
 # Editors & OS metadata
 .vscode/
 .idea/

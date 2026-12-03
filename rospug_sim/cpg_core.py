@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import math
 import os
 from pathlib import Path
+import threading
 from typing import Callable, Optional
 
 import numpy as np
@@ -496,16 +497,237 @@ def decode_pmtg_and_cpg(
     return np.clip(ctrl, JOINT_LO_ABS, JOINT_HI_ABS).astype(np.float32)
 
 
+def _load_cudart():
+    """Import NVIDIA CUDA runtime Python bindings (`cuda.bindings.runtime` preferred)."""
+    try:
+        from cuda.bindings import runtime as cudart  # type: ignore
+
+        return cudart
+    except ImportError:
+        try:
+            from cuda import cudart  # type: ignore
+
+            return cudart
+        except ImportError as exc:
+            raise ImportError(
+                "CUDA Python runtime bindings not found (`cuda.bindings.runtime` / `cuda.cudart`). "
+                "Install via: pip install --break-system-packages 'numpy<2' cuda-python"
+            ) from exc
+
+
+def _cuda_check(result, op: str):
+    """Verify CUDA runtime call returned cudaSuccess and unwrap tuple payload."""
+    if isinstance(result, tuple):
+        err = result[0]
+        rest = result[1:]
+    else:
+        err = result
+        rest = ()
+    if int(err) != 0:
+        raise RuntimeError(f"CUDA runtime call '{op}' failed with error {err} (code={int(err)})")
+    if len(rest) == 1:
+        return rest[0]
+    return rest
+
+
+class TensorRTPolicyRunner:
+    """Thread-safe native TensorRT 10.x inference runner for static batch-1 policies."""
+
+    def __init__(self, engine_path: Path):
+        try:
+            import tensorrt as trt  # type: ignore
+        except ImportError as exc:
+            raise ImportError(
+                "Python package 'tensorrt' is not installed in this Python interpreter. "
+                "Run with /usr/bin/python3 (system ROS 2 Python) or install TensorRT 10.x."
+            ) from exc
+
+        cudart = _load_cudart()
+        self._trt = trt
+        self._cudart = cudart
+        self._lock = threading.Lock()
+        self._d_input = None
+        self._d_output = None
+        self._stream = None
+        self._context = None
+        self._engine = None
+        self._runtime = None
+
+        if not engine_path.is_file():
+            raise FileNotFoundError(f"TensorRT engine not found: {engine_path}")
+
+        logger = trt.Logger(trt.Logger.WARNING)
+        runtime = trt.Runtime(logger)
+        engine = runtime.deserialize_cuda_engine(engine_path.read_bytes())
+        if engine is None:
+            raise RuntimeError(
+                f"Failed to deserialize TensorRT engine '{engine_path}' "
+                "(GPU architecture or TensorRT version mismatch). "
+                "Rebuild with: /usr/bin/python3 scripts/build_trt_engines.py --force"
+            )
+        context = engine.create_execution_context()
+        if context is None:
+            raise RuntimeError(f"Failed to create TensorRT execution context for '{engine_path}'.")
+
+        inputs: list[tuple[str, tuple[int, ...], np.dtype]] = []
+        outputs: list[tuple[str, tuple[int, ...], np.dtype]] = []
+        for idx in range(engine.num_io_tensors):
+            name = engine.get_tensor_name(idx)
+            mode = engine.get_tensor_mode(name)
+            shape = tuple(int(d) for d in engine.get_tensor_shape(name))
+            dtype = np.dtype(trt.nptype(engine.get_tensor_dtype(name)))
+            if mode == trt.TensorIOMode.INPUT:
+                inputs.append((name, shape, dtype))
+            elif mode == trt.TensorIOMode.OUTPUT:
+                outputs.append((name, shape, dtype))
+
+        if len(inputs) != 1 or len(outputs) != 1:
+            raise RuntimeError(
+                f"Expected 1 input and 1 output tensor in '{engine_path.name}', "
+                f"got inputs={inputs}, outputs={outputs}"
+            )
+
+        self.input_name, self.input_shape, self.input_dtype = inputs[0]
+        self.output_name, self.output_shape, self.output_dtype = outputs[0]
+        if any(d <= 0 for d in self.input_shape) or any(d <= 0 for d in self.output_shape):
+            raise RuntimeError(
+                f"Dynamic shapes are unsupported by TensorRTPolicyRunner "
+                f"(input={self.input_shape}, output={self.output_shape})"
+            )
+
+        self._input_size = math.prod(self.input_shape)
+        self._input_nbytes = int(self._input_size * self.input_dtype.itemsize)
+        self._output_nbytes = int(math.prod(self.output_shape) * self.output_dtype.itemsize)
+        self._host_out = np.empty(self.output_shape, dtype=self.output_dtype)
+
+        self._runtime = runtime
+        self._engine = engine
+        self._context = context
+        try:
+            self._stream = _cuda_check(cudart.cudaStreamCreate(), "cudaStreamCreate")
+            self._d_input = _cuda_check(cudart.cudaMalloc(self._input_nbytes), "cudaMalloc(input)")
+            self._d_output = _cuda_check(cudart.cudaMalloc(self._output_nbytes), "cudaMalloc(output)")
+            if not context.set_tensor_address(self.input_name, int(self._d_input)):
+                raise RuntimeError(f"Failed to set tensor address for input '{self.input_name}'")
+            if not context.set_tensor_address(self.output_name, int(self._d_output)):
+                raise RuntimeError(f"Failed to set tensor address for output '{self.output_name}'")
+        except Exception:
+            self.close()
+            raise
+
+    def __call__(self, obs_np: np.ndarray) -> np.ndarray:
+        arr = np.asarray(obs_np, dtype=self.input_dtype)
+        if arr.ndim == 1 and len(self.input_shape) == 2 and arr.size == self._input_size:
+            arr = arr.reshape(self.input_shape)
+        elif tuple(arr.shape) != self.input_shape:
+            if arr.size != self._input_size:
+                raise ValueError(
+                    f"Input size mismatch for TensorRT '{self.input_name}': "
+                    f"expected shape {self.input_shape} ({self._input_size} elems), got {arr.shape}"
+                )
+            arr = arr.reshape(self.input_shape)
+        host_in = np.ascontiguousarray(arr, dtype=self.input_dtype)
+
+        cudart = self._cudart
+        with self._lock:
+            if self._d_input is None or self._d_output is None or self._stream is None:
+                raise RuntimeError("TensorRTPolicyRunner has been closed.")
+            _cuda_check(
+                cudart.cudaMemcpyAsync(
+                    self._d_input,
+                    host_in.ctypes.data,
+                    self._input_nbytes,
+                    cudart.cudaMemcpyKind.cudaMemcpyHostToDevice,
+                    self._stream,
+                ),
+                "cudaMemcpyAsync(H2D)",
+            )
+            ok = self._context.execute_async_v3(int(self._stream))
+            if not ok:
+                raise RuntimeError("TensorRT execute_async_v3 returned False.")
+            _cuda_check(
+                cudart.cudaMemcpyAsync(
+                    self._host_out.ctypes.data,
+                    self._d_output,
+                    self._output_nbytes,
+                    cudart.cudaMemcpyKind.cudaMemcpyDeviceToHost,
+                    self._stream,
+                ),
+                "cudaMemcpyAsync(D2H)",
+            )
+            _cuda_check(cudart.cudaStreamSynchronize(self._stream), "cudaStreamSynchronize")
+            return self._host_out.reshape(-1).astype(np.float32, copy=True)
+
+    def close(self) -> None:
+        cudart = getattr(self, "_cudart", None)
+        if cudart is not None:
+            for attr in ("_d_input", "_d_output"):
+                ptr = getattr(self, attr, None)
+                if ptr is not None:
+                    try:
+                        cudart.cudaFree(ptr)
+                    except Exception:
+                        pass
+                    setattr(self, attr, None)
+            stream = getattr(self, "_stream", None)
+            if stream is not None:
+                try:
+                    cudart.cudaStreamDestroy(stream)
+                except Exception:
+                    pass
+                self._stream = None
+        self._context = None
+        self._engine = None
+        self._runtime = None
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
 def load_policy_runner(
     pt_path: Optional[Path] = None,
     onnx_path: Optional[Path] = None,
     backend: str = "auto",
+    engine_path: Optional[Path] = None,
 ) -> tuple[Callable[[np.ndarray], np.ndarray], str]:
-    """Load an exported policy (.pt TorchScript or .onnx ONNX Runtime) into a callable.
+    """Load an exported policy (.engine TensorRT, .onnx ONNX Runtime, or .pt TorchScript).
 
     Returns (predict_fn(obs_1xD) -> action_D, backend_description).
     """
-    use_onnx = backend in ("auto", "onnx") and onnx_path is not None and onnx_path.is_file()
+    norm_backend = str(backend).strip().lower()
+    if norm_backend == "trt":
+        norm_backend = "tensorrt"
+    if norm_backend not in ("auto", "tensorrt", "onnx", "torch"):
+        raise ValueError(
+            f"Unsupported backend '{backend}'. Expected one of: auto, tensorrt, trt, onnx, torch."
+        )
+
+    if engine_path is None and onnx_path is not None:
+        engine_path = onnx_path.with_suffix(".engine")
+
+    if norm_backend == "tensorrt":
+        if engine_path is None or not engine_path.is_file():
+            raise FileNotFoundError(
+                f"TensorRT engine not found: {engine_path}. "
+                "Build engines with: /usr/bin/python3 scripts/build_trt_engines.py"
+            )
+        runner = TensorRTPolicyRunner(engine_path)
+        return runner, f"tensorrt ({engine_path.name})"
+
+    if norm_backend == "auto" and engine_path is not None and engine_path.is_file():
+        try:
+            runner = TensorRTPolicyRunner(engine_path)
+            return runner, f"tensorrt ({engine_path.name})"
+        except (ImportError, RuntimeError):
+            pass
+
+    if norm_backend == "onnx" and (onnx_path is None or not onnx_path.is_file()):
+        raise FileNotFoundError(f"ONNX policy not found: {onnx_path}")
+
+    use_onnx = norm_backend in ("auto", "onnx") and onnx_path is not None and onnx_path.is_file()
     if use_onnx:
         try:
             import onnxruntime as ort  # type: ignore
@@ -524,10 +746,10 @@ def load_policy_runner(
 
             return _run_onnx, f"onnxruntime ({onnx_path.name})"
         except ImportError:
-            if backend == "onnx":
-                raise RuntimeError("onnxruntime is not installed; use --backend torch or install onnxruntime.")
+            if norm_backend == "onnx":
+                raise RuntimeError("onnxruntime is not installed; use --backend tensorrt/torch or install onnxruntime.")
 
-    if pt_path is not None and pt_path.is_file():
+    if norm_backend in ("auto", "torch") and pt_path is not None and pt_path.is_file():
         jit_model = torch.jit.load(str(pt_path), map_location="cpu")
         jit_model.eval()
 
@@ -540,6 +762,6 @@ def load_policy_runner(
         return _run_jit, f"torchscript ({pt_path.name})"
 
     raise FileNotFoundError(
-        f"Could not load policy model (checked pt={pt_path}, onnx={onnx_path}, backend={backend})."
+        f"Could not load policy model (checked engine={engine_path}, onnx={onnx_path}, pt={pt_path}, backend={backend})."
     )
 

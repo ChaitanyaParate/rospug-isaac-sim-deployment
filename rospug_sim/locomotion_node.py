@@ -125,8 +125,9 @@ class RospugLocomotionNode(Node):
 
         pt_path = resolved_policy_dir / "policy.pt"
         onnx_path = resolved_policy_dir / "policy.onnx"
+        engine_path = resolved_policy_dir / "policy.engine"
         self.predict_fn, backend_desc = load_policy_runner(
-            pt_path=pt_path, onnx_path=onnx_path, backend=resolved_backend
+            pt_path=pt_path, onnx_path=onnx_path, engine_path=engine_path, backend=resolved_backend
         )
 
         self.actuator_net = None
@@ -548,13 +549,13 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         "--policy-dir",
         type=Path,
         default=None,
-        help="Optional custom directory containing policy.pt/policy.onnx and env.yaml",
+        help="Optional custom directory containing policy.engine/policy.onnx/policy.pt and env.yaml",
     )
     parser.add_argument(
         "--backend",
-        choices=["auto", "torch", "onnx"],
+        choices=["auto", "tensorrt", "trt", "torch", "onnx"],
         default="auto",
-        help="Inference backend (default: auto; uses onnxruntime if installed else TorchScript)",
+        help="Inference backend (default: auto; prefers TensorRT .engine if available, else ONNX/TorchScript)",
     )
     parser.add_argument(
         "--actuation-mode",
